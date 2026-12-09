@@ -289,7 +289,6 @@ class ImagesPdfPage(QWidget):
         drop = PdfDropZone(
             title="Drop a PDF File to Export as Images",
             subtitle="Each selected page is exported as a crisp PNG or JPG image offline",
-            multiple=False,
         )
         drop.files_selected.connect(self._set_pdf_source)
         l_lay.addWidget(drop)

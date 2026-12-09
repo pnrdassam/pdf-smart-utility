@@ -131,7 +131,6 @@ class OrganizePdfPage(QWidget):
         self.drop_zone = PdfDropZone(
             title="Drop a PDF File to Organize, Rotate or Protect",
             subtitle="Click any page thumbnail to select, rotate, move, or delete it",
-            multiple=False,
         )
         self.drop_zone.files_selected.connect(self._load_pdfs)
         root.addWidget(self.drop_zone)
