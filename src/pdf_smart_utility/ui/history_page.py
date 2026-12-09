@@ -62,6 +62,9 @@ class HistoryPage(QWidget):
                 "PDF Compress",
                 "PDF Split",
                 "PDF Merge",
+                "Images to PDF",
+                "PDF to Images",
+                "PDF Organize",
                 "LAN Send",
                 "LAN Receive",
             ]

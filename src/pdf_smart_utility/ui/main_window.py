@@ -23,7 +23,9 @@ from pdf_smart_utility.core.security import clear_app_caches
 from pdf_smart_utility.ui.compressor_page import CompressorPage
 from pdf_smart_utility.ui.dashboard_page import DashboardPage
 from pdf_smart_utility.ui.history_page import HistoryPage
+from pdf_smart_utility.ui.images_pdf_page import ImagesPdfPage
 from pdf_smart_utility.ui.lan_transfer_page import LanTransferPage
+from pdf_smart_utility.ui.organize_pdf_page import OrganizePdfPage
 from pdf_smart_utility.ui.pdf_merger_page import PdfMergerPage
 from pdf_smart_utility.ui.pdf_splitter_page import PdfSplitterPage
 from pdf_smart_utility.ui.pdf_to_excel_page import PdfToExcelPage
@@ -112,6 +114,8 @@ class MainWindow(QMainWindow):
             ("compress", "  ⇣   PDF Compressor"),
             ("split", "  ✂   PDF Separator (Split)"),
             ("merge", "  ⊕   Merge PDF"),
+            ("images", "  ▣   Images ↔ PDF"),
+            ("organize", "  ⚙   Organize & Protect"),
             ("lan", "  ⇄   Wi-Fi File Transfer"),
             ("history", "  ◷   Processing History"),
         ]
@@ -150,6 +154,8 @@ class MainWindow(QMainWindow):
         self.compressor_page = CompressorPage(self.history)
         self.splitter_page = PdfSplitterPage(self.history)
         self.merger_page = PdfMergerPage(self.history)
+        self.images_page = ImagesPdfPage(self.history)
+        self.organize_page = OrganizePdfPage(self.history)
         self.lan_page = LanTransferPage(self.history)
         self.history_page = HistoryPage(self.history)
 
@@ -159,6 +165,8 @@ class MainWindow(QMainWindow):
         self._page_indices["compress"] = self.stack.addWidget(self.compressor_page)
         self._page_indices["split"] = self.stack.addWidget(self.splitter_page)
         self._page_indices["merge"] = self.stack.addWidget(self.merger_page)
+        self._page_indices["images"] = self.stack.addWidget(self.images_page)
+        self._page_indices["organize"] = self.stack.addWidget(self.organize_page)
         self._page_indices["lan"] = self.stack.addWidget(self.lan_page)
         self._page_indices["history"] = self.stack.addWidget(self.history_page)
 
@@ -169,6 +177,8 @@ class MainWindow(QMainWindow):
         self.dashboard_page.settings_updated.connect(self.compressor_page.apply_settings)
         self.dashboard_page.settings_updated.connect(self.splitter_page.apply_settings)
         self.dashboard_page.settings_updated.connect(self.merger_page.apply_settings)
+        self.dashboard_page.settings_updated.connect(self.images_page.apply_settings)
+        self.dashboard_page.settings_updated.connect(self.organize_page.apply_settings)
         self.dashboard_page.settings_updated.connect(self.lan_page.apply_settings)
         self.excel_page.history_changed.connect(self._refresh_views)
         self.excel_page.switch_to_word_requested.connect(lambda: self._navigate("word"))
@@ -176,6 +186,8 @@ class MainWindow(QMainWindow):
         self.compressor_page.history_changed.connect(self._refresh_views)
         self.splitter_page.history_changed.connect(self._refresh_views)
         self.merger_page.history_changed.connect(self._refresh_views)
+        self.images_page.history_changed.connect(self._refresh_views)
+        self.organize_page.history_changed.connect(self._refresh_views)
         self.lan_page.history_changed.connect(self._refresh_views)
         self.history_page.history_cleared.connect(self._refresh_views)
 

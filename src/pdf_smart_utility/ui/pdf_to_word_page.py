@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -170,6 +171,13 @@ class PdfToWordPage(QWidget):
         out_layout.addWidget(self.progress_bar)
         out_layout.addWidget(self.status_lbl)
         left_layout.addWidget(out_box)
+        left_layout.addStretch()
+
+        # RIGHT PANEL: Tabbed Live PDF Preview + Conversion Results Table
+        self.right_tabs = QTabWidget()
+        self.right_tabs.setMinimumWidth(380)
+        self.preview = PdfPreviewWidget()
+        self.right_tabs.addTab(self.preview, "PDF Preview")
 
         self.report_table = QTableWidget(0, 6)
         self.report_table.setHorizontalHeaderLabels(
@@ -181,11 +189,7 @@ class PdfToWordPage(QWidget):
         self.report_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.report_table.verticalHeader().setVisible(False)
         self.report_table.currentCellChanged.connect(self._on_row_selected)
-        left_layout.addWidget(self.report_table, 1)
-
-        # RIGHT PANEL: Live PDF Preview
-        self.preview = PdfPreviewWidget()
-        self.preview.setMinimumWidth(380)
+        self.right_tabs.addTab(self.report_table, "Files && Results")
 
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
@@ -195,11 +199,11 @@ class PdfToWordPage(QWidget):
         left_scroll.setWidget(left)
 
         splitter.addWidget(left_scroll)
-        splitter.addWidget(self.preview)
+        splitter.addWidget(self.right_tabs)
         splitter.setChildrenCollapsible(False)
         splitter.setStretchFactor(0, 5)
-        splitter.setStretchFactor(1, 4)
-        splitter.setSizes([470, 500])
+        splitter.setStretchFactor(1, 5)
+        splitter.setSizes([460, 540])
         root.addWidget(splitter, 1)
 
     def _on_row_selected(self, row: int, *_args) -> None:

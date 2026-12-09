@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -76,12 +77,12 @@ class DashboardPage(QWidget):
         subtitle.setWordWrap(True)
         root.addWidget(subtitle)
 
-        # Quick Launch Bar (separate full-width row so buttons never clip on smaller screens)
+        # Quick Launch Bar (clean 2x4 grid so buttons never clip on smaller screens)
         quick_card = QFrame()
         quick_card.setProperty("card", True)
-        quick_lay = QHBoxLayout(quick_card)
+        quick_lay = QGridLayout(quick_card)
         quick_lay.setContentsMargins(12, 10, 12, 10)
-        quick_lay.setSpacing(10)
+        quick_lay.setSpacing(8)
 
         quick_actions = [
             ("excel", "▦  PDF to Excel", True),
@@ -89,16 +90,18 @@ class DashboardPage(QWidget):
             ("compress", "⇣  Compress PDF", False),
             ("split", "✂  Split PDF", False),
             ("merge", "⊕  Merge PDF", False),
+            ("images", "▣  Images ↔ PDF", False),
+            ("organize", "⚙  Organize & Protect", False),
             ("lan", "⇄  Wi-Fi Transfer", False),
         ]
-        for key, text, is_primary in quick_actions:
+        for idx, (key, text, is_primary) in enumerate(quick_actions):
             btn = QPushButton(text)
             btn.setMinimumHeight(34)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             if is_primary:
                 btn.setProperty("primary", True)
             btn.clicked.connect(lambda _checked=False, k=key: self.navigate_requested.emit(k))
-            quick_lay.addWidget(btn, 1)
+            quick_lay.addWidget(btn, idx // 4, idx % 4)
         root.addWidget(quick_card)
 
         # Stat Cards

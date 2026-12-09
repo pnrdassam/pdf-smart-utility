@@ -269,7 +269,7 @@ def test_gui_main_window_instantiates_offscreen(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     win = MainWindow(history=HistoryStore(db_path=tmp_path / "gui_hist.db"))
     assert win.windowTitle().startswith("PDF Smart Utility")
-    assert win.stack.count() == 8
+    assert win.stack.count() == 10
 
     # Verify offline badge and security guarantee footer are removed and developer info is present
     label_texts = [lbl.text() for lbl in win.findChildren(QLabel)]
@@ -586,5 +586,68 @@ def test_lan_transfer_native_send_receive_approval_pin_and_sha256(tmp_path: Path
         disc.stop()
     finally:
         receiver.stop()
+
+
+def test_images_to_pdf_and_pdf_to_images(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from pdf_smart_utility.core.image_pdf import images_to_pdf, pdf_to_images
+
+    img1 = tmp_path / "page1.png"
+    img2 = tmp_path / "page2.jpg"
+    Image.new("RGB", (400, 300), "navy").save(str(img1))
+    Image.new("RGB", (300, 500), "forestgreen").save(str(img2))
+
+    out_pdf = tmp_path / "combined.pdf"
+    rep_pdf = images_to_pdf([img1, img2], out_pdf, page_size="a4_portrait")
+    assert rep_pdf.success
+    assert rep_pdf.page_count == 2
+    assert out_pdf.is_file()
+
+    img_out_dir = tmp_path / "rendered"
+    rep_imgs = pdf_to_images(out_pdf, img_out_dir, image_format="png", dpi=150, page_selection="1-2")
+    assert rep_imgs.success
+    assert len(rep_imgs.output_files) == 2
+    assert all(p.is_file() and p.suffix == ".png" for p in rep_imgs.output_files)
+
+
+def test_organize_rotate_delete_and_protect_pdf(sample_pdfs: dict[str, Path], tmp_path: Path) -> None:
+    from pdf_smart_utility.core.pdf_organizer import PageTransform, organize_and_protect_pdf
+
+    src = sample_pdfs["heavy"]  # 4 pages
+    protected_pdf = tmp_path / "protected.pdf"
+    rep = organize_and_protect_pdf(
+        source_path=src,
+        output_path=protected_pdf,
+        page_plan=[
+            PageTransform(source_index=2, extra_rotation=90),
+            PageTransform(source_index=0, extra_rotation=180),
+        ],
+        new_password="Secret123",
+    )
+    assert rep.success
+    assert rep.output_pages == 2
+    assert rep.encrypted is True
+
+    with fitz.open(str(protected_pdf)) as doc:
+        assert doc.needs_pass
+        assert doc.authenticate("Secret123")
+        assert doc.page_count == 2
+        assert doc[0].rotation == 90
+        assert doc[1].rotation == 180
+
+    # Unlock back into an unencrypted PDF
+    unlocked_pdf = tmp_path / "unlocked.pdf"
+    rep2 = organize_and_protect_pdf(
+        source_path=protected_pdf,
+        output_path=unlocked_pdf,
+        source_password="Secret123",
+        new_password=None,
+    )
+    assert rep2.success
+    assert rep2.encrypted is False
+    with fitz.open(str(unlocked_pdf)) as doc2:
+        assert not doc2.needs_pass
+        assert doc2.page_count == 2
 
 

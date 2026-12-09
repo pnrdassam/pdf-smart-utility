@@ -54,4 +54,4 @@ $ManifestJson = $Manifest | ConvertTo-Json -Depth 3
 Set-Content -Path (Join-Path $Root "dist\version.json") -Value $ManifestJson -Encoding UTF8
 
 Write-Host "`nBuild complete! Upload dist\PDFSmartUtility_Setup.exe and dist\version.json to your GitHub Release." -ForegroundColor Green
-Get-ChildItem dist\* | Format-Table Name, @{Name="Size (MB)";Expression={[math]::Round($_.Length/1MB, 2)}}, LastWriteTime
+Get-ChildItem dist\* -File | Format-Table Name, @{Name="Size (MB)";Expression={[math]::Round($_.Length/1MB, 2)}}, LastWriteTime

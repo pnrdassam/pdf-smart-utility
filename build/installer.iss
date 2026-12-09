@@ -49,8 +49,8 @@ FinishedLabel=Setup has finished installing PDF Smart Utility v{#MyAppVersion} o
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-; Standalone executable (includes bundled offline Tesseract OCR & tessdata)
-Source: "..\dist\PDFSmartUtility.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Fast-startup --onedir bundle (includes bundled offline Tesseract OCR & tessdata)
+Source: "..\dist\PDFSmartUtility\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Documentation & Security Audit
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\SECURITY.md"; DestDir: "{app}"; Flags: ignoreversion
