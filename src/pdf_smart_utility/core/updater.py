@@ -142,6 +142,11 @@ def _fetch_json(url: str, timeout: float = 15.0) -> dict:
         with opener.open(req, timeout=timeout) as resp:
             raw = resp.read(2 * 1024 * 1024)  # 2 MB cap
     except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise UpdateError(
+                "No published GitHub Release was found yet for this repository. "
+                "Publish a release (with PDFSmartUtility_Setup.exe & version.json) on GitHub first."
+            ) from exc
         raise UpdateError(f"GitHub returned HTTP {exc.code} while checking for updates.") from exc
     except urllib.error.URLError as exc:
         raise UpdateError(f"Could not reach GitHub ({exc.reason}). Check your internet connection.") from exc

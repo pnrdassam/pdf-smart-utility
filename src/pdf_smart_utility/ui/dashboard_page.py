@@ -59,13 +59,22 @@ class DashboardPage(QWidget):
         # Header
         header_row = QHBoxLayout()
         title_box = QVBoxLayout()
+        title_row = QHBoxLayout()
         title = QLabel("Application Dashboard")
         title.setProperty("sectionTitle", True)
+        ver_badge = QLabel(f"v{APP_VERSION}")
+        ver_badge.setStyleSheet(
+            "color: #1D4ED8; background-color: #DBEAFE; border: 1px solid #93C5FD; "
+            "border-radius: 10px; padding: 2px 10px; font-size: 11.5px; font-weight: 700;"
+        )
+        title_row.addWidget(title)
+        title_row.addWidget(ver_badge)
+        title_row.addStretch()
         subtitle = QLabel(
-            "100% offline local PDF processing – no cloud uploads, no external APIs, no telemetry."
+            "100% offline local PDF processing with direct in-app Wi-Fi transfer and optional GitHub updates."
         )
         subtitle.setProperty("sectionSubtitle", True)
-        title_box.addWidget(title)
+        title_box.addLayout(title_row)
         title_box.addWidget(subtitle)
         header_row.addLayout(title_box)
         header_row.addStretch()
@@ -283,7 +292,8 @@ class DashboardPage(QWidget):
         color = "#15803D" if ok else "#B45309"
         self.ocr_status_lbl.setText(
             f"<b style='color:{color};'>Offline OCR Engine:</b> {ocr_msg}<br>"
-            "<span style='color:#475569; font-size:11px;'>Network telemetry: Disabled (0 external connections)</span>"
+            f"<span style='color:#475569; font-size:11px;'>Installed Version: <b>v{APP_VERSION}</b> • "
+            "Telemetry: Disabled (GitHub update check is opt-in)</span>"
         )
 
         records = self.history.list_records(limit=12)
