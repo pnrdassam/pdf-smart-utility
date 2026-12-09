@@ -41,6 +41,7 @@ from pdf_smart_utility.ui.widgets import (
     PasswordDialog,
     PdfDropZone,
     PdfPreviewWidget,
+    TaskCompleteDialog,
 )
 
 
@@ -103,7 +104,7 @@ class PdfToExcelPage(QWidget):
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
         left_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        left_scroll.setMinimumWidth(420)
         left_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
         left_panel = QWidget()
@@ -275,10 +276,13 @@ class PdfToExcelPage(QWidget):
         right_layout.addWidget(self.right_tabs, 1)
 
         left_scroll.setWidget(left_panel)
+        right_panel.setMinimumWidth(380)
         splitter.addWidget(left_scroll)
         splitter.addWidget(right_panel)
-        splitter.setStretchFactor(0, 2)
-        splitter.setStretchFactor(1, 3)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 4)
+        splitter.setStretchFactor(1, 5)
+        splitter.setSizes([450, 560])
         root.addWidget(splitter, 1)
 
     def _detect_page_count(self, path: Path) -> int:
@@ -583,11 +587,13 @@ class PdfToExcelPage(QWidget):
                 details=f"{len(self.extracted_tables)} table(s) exported to XLSX",
             )
             self.history_changed.emit()
-            QMessageBox.information(
-                self,
-                "Excel Export Successful",
-                f"Saved formatted Excel workbook with {len(self.extracted_tables)} worksheet(s):\n{out_path}",
-            )
+            TaskCompleteDialog(
+                title="Excel Export Completed",
+                summary=f"Saved formatted Excel workbook with {len(self.extracted_tables)} worksheet(s).",
+                files=[out_path],
+                already_saved=True,
+                parent=self,
+            ).exec()
         except Exception as exc:
             QMessageBox.critical(self, "Export Error", f"Failed to export Excel file:\n{exc}")
 
@@ -617,10 +623,12 @@ class PdfToExcelPage(QWidget):
                 details=f"{len(files)} CSV file(s) exported",
             )
             self.history_changed.emit()
-            QMessageBox.information(
-                self,
-                "CSV Export Successful",
-                f"Exported {len(files)} CSV file(s) to:\n{folder}",
-            )
+            TaskCompleteDialog(
+                title="CSV Export Completed",
+                summary=f"Exported {len(files)} CSV file(s) successfully.",
+                files=list(files),
+                already_saved=True,
+                parent=self,
+            ).exec()
         except Exception as exc:
             QMessageBox.critical(self, "Export Error", f"Failed to export CSV:\n{exc}")

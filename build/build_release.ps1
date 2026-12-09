@@ -19,9 +19,11 @@ Write-Host "Building PDF Smart Utility v$AppVersion..." -ForegroundColor Yellow
 
 Write-Host "[1/4] Running functional & security test suite..." -ForegroundColor Cyan
 .\.venv\Scripts\python.exe -m pytest -v
+if ($LASTEXITCODE -ne 0) { throw "Test suite failed." }
 
 Write-Host "[2/4] Building standalone PDFSmartUtility.exe..." -ForegroundColor Cyan
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm build\pdf_smart_utility.spec
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed. Close any running PDFSmartUtility.exe and retry." }
 
 Write-Host "[3/4] Compiling Windows Installer (PDFSmartUtility_Setup.exe)..." -ForegroundColor Cyan
 $IsccCandidates = @(
@@ -34,6 +36,7 @@ if (-not $Iscc) {
     throw "Inno Setup 6 (ISCC.exe) not found. Please install Inno Setup 6."
 }
 & $Iscc "/DMyAppVersion=$AppVersion" build\installer.iss
+if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
 
 Write-Host "[4/4] Generating GitHub Releases manifest (dist\version.json)..." -ForegroundColor Cyan
 $SetupPath = Join-Path $Root "dist\PDFSmartUtility_Setup.exe"

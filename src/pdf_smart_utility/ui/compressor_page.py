@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -34,7 +36,12 @@ from pdf_smart_utility.core.models import CompressionLevel, CompressionReport
 from pdf_smart_utility.core.pdf_compressor import COMPRESSION_PROFILES, estimate_compressed_size
 from pdf_smart_utility.core.security import clear_app_caches, format_bytes, resolve_safe_output_path
 from pdf_smart_utility.core.workers import CompressionWorker
-from pdf_smart_utility.ui.widgets import PasswordDialog, PdfDropZone, PdfPreviewWidget
+from pdf_smart_utility.ui.widgets import (
+    PasswordDialog,
+    PdfDropZone,
+    PdfPreviewWidget,
+    TaskCompleteDialog,
+)
 
 
 class CompressorPage(QWidget):
@@ -221,11 +228,21 @@ class CompressorPage(QWidget):
 
         # RIGHT PANEL: Live PDF Preview
         self.preview = PdfPreviewWidget()
+        self.preview.setMinimumWidth(380)
 
-        splitter.addWidget(left)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        left_scroll.setMinimumWidth(420)
+        left_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        left_scroll.setWidget(left)
+
+        splitter.addWidget(left_scroll)
         splitter.addWidget(self.preview)
+        splitter.setChildrenCollapsible(False)
         splitter.setStretchFactor(0, 5)
         splitter.setStretchFactor(1, 4)
+        splitter.setSizes([470, 500])
         root.addWidget(splitter, 1)
 
     def _on_row_selected(self, row: int, *_args) -> None:
@@ -447,8 +464,46 @@ class CompressorPage(QWidget):
         self.status_lbl.setText(
             f"Compressed {len(succeeded)}/{len(reports)} file(s): "
             f"{format_bytes(total_orig)} → {format_bytes(total_comp)} "
-            f"(Saved {format_bytes(total_saved)}, {pct:.2f}%). Click 'Download to Folder...' to save."
+            f"(Saved {format_bytes(total_saved)}, {pct:.2f}%). Ready to download."
         )
+        if succeeded:
+            out_files = [r.output_file for r in succeeded if r.output_file is not None]
+
+            def _record_saved(saved_paths: list[Path]) -> None:
+                for rep, dest in zip(succeeded, saved_paths):
+                    for row_idx, p in enumerate(self.selected_files):
+                        if p == rep.source_file:
+                            self.report_table.setItem(row_idx, 6, QTableWidgetItem(str(dest)))
+                            break
+                    detail_str = (
+                        f"Target ≤ {format_bytes(rep.target_size_bytes)} "
+                        f"({'Met' if rep.target_achieved else 'Best effort'}, {rep.reduction_percent:.1f}% saved)"
+                        if rep.target_size_bytes is not None
+                        else f"{rep.level.value.title()} ({rep.reduction_percent:.1f}% saved)"
+                    )
+                    self.history.add_record(
+                        file_name=rep.source_file.name,
+                        original_size_bytes=rep.original_size_bytes,
+                        output_size_bytes=dest.stat().st_size if dest.is_file() else rep.compressed_size_bytes,
+                        processing_type="PDF Compress",
+                        status="Success",
+                        output_location=str(dest),
+                        details=detail_str,
+                    )
+                self.history_changed.emit()
+
+            TaskCompleteDialog(
+                title="PDF Compression Completed",
+                summary=(
+                    f"Compressed {len(succeeded)}/{len(reports)} file(s): "
+                    f"{format_bytes(total_orig)} → {format_bytes(total_comp)} "
+                    f"(Saved {format_bytes(total_saved)}, {pct:.1f}%)."
+                ),
+                files=out_files,
+                already_saved=False,
+                on_saved=_record_saved,
+                parent=self,
+            ).exec()
 
     def _download_files(self) -> None:
         succeeded = [

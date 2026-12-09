@@ -1,12 +1,15 @@
-"""Modal Update Dialog for downloading, SHA-256 verifying, and installing GitHub Releases."""
+"""Unique Branded Update Dialog for downloading, SHA-256 verifying, and installing GitHub Releases."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -17,79 +20,148 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pdf_smart_utility.config import get_asset_path
 from pdf_smart_utility.core.security import format_bytes
 from pdf_smart_utility.core.updater import UpdateInfo, launch_installer
 from pdf_smart_utility.core.workers import UpdateDownloadWorker
 
 
 class UpdateDialog(QDialog):
-    """Displays release details, downloads installer with progress, verifies SHA-256, and installs."""
+    """Branded modal updater with hero banner, release notes, SHA-256 badge, and live progress."""
 
     def __init__(self, info: UpdateInfo, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.info = info
         self._worker: UpdateDownloadWorker | None = None
-        self.setWindowTitle("Software Update Available")
-        self.setMinimumWidth(480)
+        self.setWindowTitle("PDF Smart Utility — Software Update")
+        self.setMinimumWidth(520)
+        self.setStyleSheet("QDialog { background-color: #F8FAFC; }")
         self._build_ui()
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(10)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 18)
+        root.setSpacing(14)
 
-        title = QLabel(f"<b>New Version Available: v{self.info.latest_version}</b>")
-        title.setStyleSheet("font-size: 16px; color: #0B1F4D;")
-        layout.addWidget(title)
+        # Branded Navy-to-Royal-Blue Hero Banner
+        hero = QFrame()
+        hero.setStyleSheet(
+            "QFrame { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            "stop:0 #0B1F4D, stop:0.6 #1E3A8A, stop:1 #2563EB); border: none; }"
+        )
+        hero_lay = QHBoxLayout(hero)
+        hero_lay.setContentsMargins(20, 18, 20, 18)
+        hero_lay.setSpacing(14)
 
-        size_str = format_bytes(self.info.size_bytes) if self.info.size_bytes > 0 else "Unknown size"
-        sha_note = (
-            f"SHA-256 Verified ({self.info.sha256[:12]}...)"
+        icon_path = get_asset_path("app_icon.png")
+        if icon_path.is_file():
+            logo = QLabel()
+            pix = QPixmap(str(icon_path)).scaled(
+                52,
+                52,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            logo.setPixmap(pix)
+            logo.setFixedSize(56, 56)
+            logo.setStyleSheet("background: transparent;")
+            hero_lay.addWidget(logo)
+
+        hero_text = QVBoxLayout()
+        hero_text.setSpacing(4)
+        h_title = QLabel("New Update Available!")
+        h_title.setStyleSheet(
+            "color: #FFFFFF; font-size: 18px; font-weight: 700; background: transparent;"
+        )
+        h_ver = QLabel(
+            f"PDF Smart Utility  <b>v{self.info.current_version}</b>  →  "
+            f"<span style='color:#93C5FD;'><b>v{self.info.latest_version}</b></span>"
+        )
+        h_ver.setStyleSheet("color: #E2E8F0; font-size: 13px; background: transparent;")
+        hero_text.addWidget(h_title)
+        hero_text.addWidget(h_ver)
+        hero_lay.addLayout(hero_text, 1)
+        root.addWidget(hero)
+
+        # Body
+        body = QWidget()
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(20, 0, 20, 0)
+        body_lay.setSpacing(10)
+
+        # Info Pills Row
+        pills_row = QHBoxLayout()
+        pills_row.setSpacing(8)
+        size_str = format_bytes(self.info.size_bytes) if self.info.size_bytes > 0 else "Release Package"
+        size_pill = QLabel(f"Package: <b>{size_str}</b>")
+        size_pill.setStyleSheet(
+            "color: #1E3A8A; background-color: #EFF6FF; border: 1px solid #BFDBFE; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 11.5px;"
+        )
+        pills_row.addWidget(size_pill)
+
+        sha_text = (
+            f"✓ SHA-256 Verified ({self.info.sha256[:10]}...)"
             if self.info.sha256
-            else "GitHub Release Asset"
+            else "✓ Official GitHub Release"
         )
-        meta = QLabel(
-            f"Installed: <b>v{self.info.current_version}</b>  →  "
-            f"Latest: <b>v{self.info.latest_version}</b>  |  {size_str}  |  {sha_note}"
+        sha_pill = QLabel(sha_text)
+        sha_pill.setStyleSheet(
+            "color: #15803D; background-color: #DCFCE7; border: 1px solid #86EFAC; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 11.5px; font-weight: 600;"
         )
-        meta.setStyleSheet("color: #475569; font-size: 12px;")
-        meta.setWordWrap(True)
-        layout.addWidget(meta)
+        pills_row.addWidget(sha_pill)
+        pills_row.addStretch()
+        body_lay.addLayout(pills_row)
 
-        notes_lbl = QLabel("<b>What's New:</b>")
-        layout.addWidget(notes_lbl)
+        notes_lbl = QLabel("<b>What's New in This Update:</b>")
+        notes_lbl.setStyleSheet("color: #0F172A; font-size: 12.5px;")
+        body_lay.addWidget(notes_lbl)
 
         self.notes_box = QTextEdit()
         self.notes_box.setReadOnly(True)
         self.notes_box.setMaximumHeight(120)
-        self.notes_box.setPlainText(
-            self.info.release_notes or "Bug fixes, improvements, and updated features."
+        self.notes_box.setStyleSheet(
+            "QTextEdit { background-color: #FFFFFF; border: 1px solid #CBD5E1; "
+            "border-radius: 8px; padding: 8px; color: #1E293B; font-size: 12.5px; }"
         )
-        layout.addWidget(self.notes_box)
+        self.notes_box.setPlainText(
+            self.info.release_notes or "UI improvements, performance upgrades, and bug fixes."
+        )
+        body_lay.addWidget(self.notes_box)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setValue(0)
         self.progress.setFormat("%p%")
+        self.progress.setMinimumHeight(20)
         self.progress.setVisible(False)
-        layout.addWidget(self.progress)
+        body_lay.addWidget(self.progress)
 
-        self.status_lbl = QLabel("Click 'Download & Install Now' to upgrade automatically.")
+        self.status_lbl = QLabel(
+            "Click 'Download & Install Now' to upgrade automatically — your settings & history are preserved."
+        )
         self.status_lbl.setStyleSheet("color: #475569; font-size: 12px;")
         self.status_lbl.setWordWrap(True)
-        layout.addWidget(self.status_lbl)
+        body_lay.addWidget(self.status_lbl)
 
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
         btn_row.addStretch()
-        self.later_btn = QPushButton("Later")
+        self.later_btn = QPushButton("Remind Me Later")
+        self.later_btn.setMinimumHeight(36)
         self.later_btn.clicked.connect(self._on_cancel_or_close)
-        self.install_btn = QPushButton("Download && Install Now")
+
+        self.install_btn = QPushButton("⬇  Download && Install Now")
         self.install_btn.setProperty("primary", True)
-        self.install_btn.setMinimumHeight(34)
+        self.install_btn.setMinimumHeight(36)
         self.install_btn.clicked.connect(self._start_download)
+
         btn_row.addWidget(self.later_btn)
         btn_row.addWidget(self.install_btn)
-        layout.addLayout(btn_row)
+        body_lay.addLayout(btn_row)
+
+        root.addWidget(body)
 
     def _start_download(self) -> None:
         self.install_btn.setEnabled(False)

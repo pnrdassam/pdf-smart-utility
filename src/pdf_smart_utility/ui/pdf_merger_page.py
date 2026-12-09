@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -30,7 +32,12 @@ from pdf_smart_utility.core.history import HistoryStore
 from pdf_smart_utility.core.pdf_merger import MergeReport
 from pdf_smart_utility.core.security import clear_app_caches, format_bytes, resolve_safe_output_path, validate_pdf
 from pdf_smart_utility.core.workers import MergeWorker
-from pdf_smart_utility.ui.widgets import PasswordDialog, PdfDropZone, PdfPreviewWidget
+from pdf_smart_utility.ui.widgets import (
+    PasswordDialog,
+    PdfDropZone,
+    PdfPreviewWidget,
+    TaskCompleteDialog,
+)
 
 
 class PdfMergerPage(QWidget):
@@ -172,11 +179,21 @@ class PdfMergerPage(QWidget):
 
         # RIGHT PANEL: Live PDF Preview
         self.preview = PdfPreviewWidget()
+        self.preview.setMinimumWidth(380)
 
-        splitter.addWidget(left)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        left_scroll.setMinimumWidth(420)
+        left_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        left_scroll.setWidget(left)
+
+        splitter.addWidget(left_scroll)
         splitter.addWidget(self.preview)
+        splitter.setChildrenCollapsible(False)
         splitter.setStretchFactor(0, 5)
         splitter.setStretchFactor(1, 4)
+        splitter.setSizes([470, 500])
         root.addWidget(splitter, 1)
 
     def _browse_output_dir(self) -> None:
@@ -319,8 +336,35 @@ class PdfMergerPage(QWidget):
             self.status_lbl.setText(
                 f"Merged {len(report.source_files)} PDFs ({report.total_pages} pages, "
                 f"{format_bytes(report.output_size_bytes)}) in {report.processing_seconds:.2f}s. "
-                "Preview ready — click 'Download Merged PDF...' to save."
+                "Preview ready."
             )
+
+            def _record_saved(saved_paths: list[Path]) -> None:
+                if not saved_paths:
+                    return
+                dest = saved_paths[0]
+                self.history.add_record(
+                    file_name=f"{len(report.source_files)} files → {dest.name}",
+                    original_size_bytes=report.total_input_bytes,
+                    output_size_bytes=dest.stat().st_size if dest.is_file() else report.output_size_bytes,
+                    processing_type="PDF Merge",
+                    status="Success",
+                    output_location=str(dest),
+                    details=f"{report.total_pages} total pages",
+                )
+                self.history_changed.emit()
+
+            TaskCompleteDialog(
+                title="PDF Merge Completed",
+                summary=(
+                    f"Merged {len(report.source_files)} PDFs into 1 file "
+                    f"({report.total_pages} pages, {format_bytes(report.output_size_bytes)})."
+                ),
+                files=[report.output_file],
+                already_saved=False,
+                on_saved=_record_saved,
+                parent=self,
+            ).exec()
         else:
             self.status_lbl.setText(report.error_message or "Merge did not complete.")
 

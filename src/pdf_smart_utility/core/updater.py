@@ -154,7 +154,7 @@ def _fetch_json(url: str, timeout: float = 15.0) -> dict:
         raise UpdateError(f"Network error while checking for updates: {exc}") from exc
 
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise UpdateError("Received invalid JSON manifest from GitHub.") from exc
     if not isinstance(data, dict):

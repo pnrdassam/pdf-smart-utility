@@ -7,7 +7,7 @@
 #ifndef MyAppVersion
 #define MyAppVersion "1.0.0"
 #endif
-#define MyAppPublisher "PDF Smart Utility (Offline Local Edition)"
+#define MyAppPublisher "Samiran Bordoloi — Panchayat and Rural Development"
 #define MyAppExeName "PDFSmartUtility.exe"
 
 [Setup]
@@ -23,6 +23,10 @@ OutputBaseFilename=PDFSmartUtility_Setup
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
+WizardImageFile=..\src\pdf_smart_utility\assets\installer_sidebar.bmp
+WizardSmallImageFile=..\src\pdf_smart_utility\assets\installer_header.bmp
+WizardImageStretch=no
+DisableWelcomePage=no
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
@@ -34,6 +38,12 @@ CloseApplications=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+WelcomeLabel1=Welcome to PDF Smart Utility
+WelcomeLabel2=This wizard will install PDF Smart Utility v{#MyAppVersion} (Offline Desktop Edition) on your computer.%n%nDesign and Developed by:%nSamiran Bordoloi%nState Program Executive, Panchayat and Rural Development%n%nIncludes offline PDF to Excel/Word, Compressor, Split/Merge, and In-App Wi-Fi File Transfer.
+FinishedHeadingLabel=PDF Smart Utility is Ready!
+FinishedLabel=Setup has finished installing PDF Smart Utility v{#MyAppVersion} on your computer. Click Finish to launch the application.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"

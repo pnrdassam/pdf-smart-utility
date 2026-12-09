@@ -687,3 +687,227 @@ class PdfPreviewWidget(QFrame):
         self._close_doc()
         super().closeEvent(event)
 
+
+class TaskCompleteDialog(QDialog):
+    """Modern post-task completion & one-click file download/open dialog."""
+
+    def __init__(
+        self,
+        title: str,
+        summary: str,
+        files: list[Path],
+        already_saved: bool = False,
+        on_saved: object | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source_files = [Path(p) for p in files if Path(p).is_file()]
+        self._saved_files: list[Path] = list(self._source_files) if already_saved else []
+        self._already_saved = already_saved
+        self._on_saved = on_saved
+
+        self.setWindowTitle(title)
+        self.setMinimumWidth(500)
+        self.setStyleSheet("QDialog { background-color: #F8FAFC; }")
+        self._build_ui(title, summary)
+
+    def _build_ui(self, title: str, summary: str) -> None:
+        from pdf_smart_utility.core.security import format_bytes
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 16)
+        root.setSpacing(14)
+
+        # Green success header banner
+        banner = QFrame()
+        banner.setStyleSheet(
+            "QFrame { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+            "stop:0 #065F46, stop:1 #16A34A); border: none; }"
+        )
+        b_lay = QVBoxLayout(banner)
+        b_lay.setContentsMargins(20, 16, 20, 16)
+        b_lay.setSpacing(4)
+
+        hdr = QLabel(f"✓  {title}")
+        hdr.setStyleSheet("color: #FFFFFF; font-size: 17px; font-weight: 700; background: transparent;")
+        sub = QLabel(summary)
+        sub.setWordWrap(True)
+        sub.setStyleSheet("color: #DCFCE7; font-size: 12.5px; background: transparent;")
+        b_lay.addWidget(hdr)
+        b_lay.addWidget(sub)
+        root.addWidget(banner)
+
+        # Body content
+        body = QWidget()
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(20, 0, 20, 0)
+        body_lay.setSpacing(10)
+
+        files_lbl = QLabel(f"<b>Ready Output File(s) ({len(self._source_files)}):</b>")
+        files_lbl.setStyleSheet("color: #0F172A; font-size: 12.5px;")
+        body_lay.addWidget(files_lbl)
+
+        file_list = QTableWidget(len(self._source_files), 2)
+        file_list.setHorizontalHeaderLabels(["File Name", "Size"])
+        file_list.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        file_list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        file_list.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        file_list.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        file_list.verticalHeader().setVisible(False)
+        file_list.setMaximumHeight(140)
+        for idx, p in enumerate(self._source_files):
+            sz = p.stat().st_size if p.is_file() else 0
+            file_list.setItem(idx, 0, QTableWidgetItem(p.name))
+            file_list.setItem(idx, 1, QTableWidgetItem(format_bytes(sz)))
+        body_lay.addWidget(file_list)
+
+        self.saved_banner = QLabel("")
+        self.saved_banner.setWordWrap(True)
+        self.saved_banner.setStyleSheet(
+            "color: #15803D; background-color: #DCFCE7; border: 1px solid #86EFAC; "
+            "border-radius: 6px; padding: 8px 10px; font-size: 12px; font-weight: 600;"
+        )
+        if self._already_saved and self._saved_files:
+            loc = self._saved_files[0] if len(self._saved_files) == 1 else self._saved_files[0].parent
+            self.saved_banner.setText(f"✓ Saved to: {loc}")
+            self.saved_banner.setVisible(True)
+        else:
+            self.saved_banner.setVisible(False)
+        body_lay.addWidget(self.saved_banner)
+
+        # Primary Download Actions (when files are staged)
+        if not self._already_saved:
+            dl_row = QHBoxLayout()
+            dl_row.setSpacing(8)
+            self.quick_dl_btn = QPushButton("⬇  Download to Downloads Folder")
+            self.quick_dl_btn.setProperty("success", True)
+            self.quick_dl_btn.setMinimumHeight(38)
+            self.quick_dl_btn.clicked.connect(self._download_to_downloads)
+
+            self.save_as_btn = QPushButton("Save As / Choose Folder...")
+            self.save_as_btn.setProperty("primary", True)
+            self.save_as_btn.setMinimumHeight(38)
+            self.save_as_btn.clicked.connect(self._save_as_or_folder)
+
+            dl_row.addWidget(self.quick_dl_btn, 2)
+            dl_row.addWidget(self.save_as_btn, 2)
+            body_lay.addLayout(dl_row)
+
+        # Open File / Open Folder / Done Row
+        foot_row = QHBoxLayout()
+        foot_row.setSpacing(8)
+
+        self.open_file_btn = QPushButton("Open File")
+        self.open_file_btn.setEnabled(bool(self._saved_files))
+        self.open_file_btn.clicked.connect(self._open_first_file)
+
+        self.open_folder_btn = QPushButton("Open Folder")
+        self.open_folder_btn.setEnabled(bool(self._saved_files))
+        self.open_folder_btn.clicked.connect(self._open_folder)
+
+        done_btn = QPushButton("Done")
+        done_btn.clicked.connect(self.accept)
+
+        foot_row.addWidget(self.open_file_btn)
+        foot_row.addWidget(self.open_folder_btn)
+        foot_row.addStretch()
+        foot_row.addWidget(done_btn)
+        body_lay.addLayout(foot_row)
+
+        root.addWidget(body)
+
+    def _copy_to_folder(self, target_dir: Path) -> None:
+        import shutil
+        from pdf_smart_utility.core.security import resolve_safe_output_path
+
+        target_dir.mkdir(parents=True, exist_ok=True)
+        saved: list[Path] = []
+        for src in self._source_files:
+            dest = resolve_safe_output_path(target_dir, src.stem, src.suffix)
+            shutil.copy2(src, dest)
+            saved.append(dest)
+        self._mark_saved(saved)
+
+    def _download_to_downloads(self) -> None:
+        dl_dir = Path.home() / "Downloads"
+        if not dl_dir.is_dir():
+            dl_dir = Path.home()
+        self._copy_to_folder(dl_dir)
+
+    def _save_as_or_folder(self) -> None:
+        import shutil
+
+        if len(self._source_files) == 1:
+            src = self._source_files[0]
+            default_dir = Path.home() / "Downloads"
+            if not default_dir.is_dir():
+                default_dir = Path.home()
+            ext = src.suffix.lstrip(".") or "*"
+            out_path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Save Final File As",
+                str(default_dir / src.name),
+                f"{ext.upper()} Files (*{src.suffix});;All Files (*.*)",
+            )
+            if not out_path:
+                return
+            dest = Path(out_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+            self._mark_saved([dest])
+        else:
+            folder = QFileDialog.getExistingDirectory(
+                self,
+                "Select Folder to Save Output Files",
+                str(Path.home() / "Downloads"),
+            )
+            if not folder:
+                return
+            self._copy_to_folder(Path(folder))
+
+    def _mark_saved(self, saved: list[Path]) -> None:
+        self._saved_files = saved
+        loc = saved[0] if len(saved) == 1 else saved[0].parent
+        self.saved_banner.setText(f"✓ Saved {len(saved)} file(s) to: {loc}")
+        self.saved_banner.setVisible(True)
+        self.open_file_btn.setEnabled(True)
+        self.open_folder_btn.setEnabled(True)
+        if callable(self._on_saved):
+            try:
+                self._on_saved(saved)
+            except Exception:
+                pass
+
+    def _open_first_file(self) -> None:
+        import os
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        if not self._saved_files:
+            return
+        target = self._saved_files[0]
+        if hasattr(os, "startfile"):
+            try:
+                os.startfile(str(target))  # type: ignore[attr-defined]
+                return
+            except OSError:
+                pass
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+    def _open_folder(self) -> None:
+        import os
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        if not self._saved_files:
+            return
+        folder = self._saved_files[0].parent
+        if hasattr(os, "startfile"):
+            try:
+                os.startfile(str(folder))  # type: ignore[attr-defined]
+                return
+            except OSError:
+                pass
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+

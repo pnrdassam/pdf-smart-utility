@@ -35,7 +35,7 @@ from pdf_smart_utility.core.history import HistoryStore
 from pdf_smart_utility.core.pdf_splitter import SplitReport
 from pdf_smart_utility.core.security import format_bytes, resolve_safe_output_path, validate_pdf
 from pdf_smart_utility.core.workers import SplitWorker
-from pdf_smart_utility.ui.widgets import PasswordDialog, PdfDropZone
+from pdf_smart_utility.ui.widgets import PasswordDialog, PdfDropZone, TaskCompleteDialog
 
 
 class _PageThumbCard(QFrame):
@@ -906,9 +906,34 @@ class PdfSplitterPage(QWidget):
         self._staged_files = list(report.output_files)
         self.download_btn.setEnabled(len(self._staged_files) > 0)
         self.status_lbl.setText(
-            f"Ready! Prepared {len(self._staged_files)} verified PDF file(s) in {report.processing_seconds:.2f}s. "
-            "Click 'Download to Selected Folder...' to save."
+            f"Ready! Prepared {len(self._staged_files)} verified PDF file(s) in {report.processing_seconds:.2f}s."
         )
+        if self._staged_files:
+            def _record_saved(saved_paths: list[Path]) -> None:
+                if not saved_paths:
+                    return
+                total_out = sum(p.stat().st_size for p in saved_paths if p.is_file())
+                self.history.add_record(
+                    file_name=report.source_file.name,
+                    original_size_bytes=(
+                        report.source_file.stat().st_size if report.source_file.is_file() else 0
+                    ),
+                    output_size_bytes=total_out,
+                    processing_type="PDF Split",
+                    status="Success",
+                    output_location=str(saved_paths[0].parent),
+                    details=f"Downloaded {len(saved_paths)} split PDF(s)",
+                )
+                self.history_changed.emit()
+
+            TaskCompleteDialog(
+                title="PDF Split Completed",
+                summary=f"Created {len(self._staged_files)} split PDF file(s) in {report.processing_seconds:.2f}s.",
+                files=list(self._staged_files),
+                already_saved=False,
+                on_saved=_record_saved,
+                parent=self,
+            ).exec()
 
     def _download_files(self) -> None:
         if not self._staged_files or self._last_report is None:

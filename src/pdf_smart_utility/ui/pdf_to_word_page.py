@@ -11,6 +11,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -31,7 +33,12 @@ from pdf_smart_utility.core.history import HistoryStore
 from pdf_smart_utility.core.pdf_to_word import WordConversionReport
 from pdf_smart_utility.core.security import clear_app_caches, format_bytes, resolve_safe_output_path
 from pdf_smart_utility.core.workers import PdfToWordWorker
-from pdf_smart_utility.ui.widgets import PasswordDialog, PdfDropZone, PdfPreviewWidget
+from pdf_smart_utility.ui.widgets import (
+    PasswordDialog,
+    PdfDropZone,
+    PdfPreviewWidget,
+    TaskCompleteDialog,
+)
 
 
 class PdfToWordPage(QWidget):
@@ -178,11 +185,21 @@ class PdfToWordPage(QWidget):
 
         # RIGHT PANEL: Live PDF Preview
         self.preview = PdfPreviewWidget()
+        self.preview.setMinimumWidth(380)
 
-        splitter.addWidget(left)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        left_scroll.setMinimumWidth(420)
+        left_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        left_scroll.setWidget(left)
+
+        splitter.addWidget(left_scroll)
         splitter.addWidget(self.preview)
+        splitter.setChildrenCollapsible(False)
         splitter.setStretchFactor(0, 5)
         splitter.setStretchFactor(1, 4)
+        splitter.setSizes([470, 500])
         root.addWidget(splitter, 1)
 
     def _on_row_selected(self, row: int, *_args) -> None:
@@ -355,8 +372,37 @@ class PdfToWordPage(QWidget):
         succeeded = [r for r in reports if r.success and r.output_file and r.output_file.is_file()]
         self.download_btn.setEnabled(len(succeeded) > 0)
         self.status_lbl.setText(
-            f"Converted {len(succeeded)}/{len(reports)} file(s). Click 'Download to Folder...' to save."
+            f"Converted {len(succeeded)}/{len(reports)} file(s). Ready to download."
         )
+        if succeeded:
+            out_files = [r.output_file for r in succeeded if r.output_file is not None]
+
+            def _record_saved(saved_paths: list[Path]) -> None:
+                for rep, dest in zip(succeeded, saved_paths):
+                    for row_idx, p in enumerate(self.selected_files):
+                        if p == rep.source_file:
+                            self.report_table.setItem(row_idx, 5, QTableWidgetItem(str(dest)))
+                            break
+                    orig_sz = rep.source_file.stat().st_size if rep.source_file.is_file() else 0
+                    self.history.add_record(
+                        file_name=rep.source_file.name,
+                        original_size_bytes=orig_sz,
+                        output_size_bytes=dest.stat().st_size if dest.is_file() else 0,
+                        processing_type="PDF to Word",
+                        status="Success",
+                        output_location=str(dest),
+                        details=f"{rep.pages_converted} pages, {rep.tables_converted} tables",
+                    )
+                self.history_changed.emit()
+
+            TaskCompleteDialog(
+                title="PDF to Word Completed",
+                summary=f"Converted {len(succeeded)}/{len(reports)} PDF file(s) to editable Word (.docx).",
+                files=out_files,
+                already_saved=False,
+                on_saved=_record_saved,
+                parent=self,
+            ).exec()
 
     def _download_files(self) -> None:
         succeeded = [

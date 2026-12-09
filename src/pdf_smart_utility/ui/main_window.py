@@ -130,10 +130,9 @@ class MainWindow(QMainWindow):
         dc_layout = QVBoxLayout(dev_card)
         dc_layout.setContentsMargins(10, 8, 10, 8)
         dev_info = QLabel(
-            "<b>Developed By</b><br>"
-            "<span style='color: #FFFFFF; font-weight: 600;'>Samiran Bordoloi</span><br>"
+            "<b>Design and Developed by :</b><br>"
+            "<span style='color: #FFFFFF; font-weight: 700;'>Samiran Bordoloi</span><br>"
             "State Program Executive<br>"
-            "(Data Analysis and Management)<br>"
             "Panchayat and Rural Development"
         )
         dev_info.setWordWrap(True)
