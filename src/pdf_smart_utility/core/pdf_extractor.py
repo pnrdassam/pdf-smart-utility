@@ -74,12 +74,50 @@ def detect_text_rotation_delta(page: fitz.Page) -> int:
 
 
 def is_scanned_page(page: fitz.Page) -> bool:
-    """Heuristically determine whether a PDF page is a scanned/image-only page."""
+    """Heuristically determine whether a PDF page is a scanned/image-only (or OCR-overlaid scan) page."""
     text = (page.get_text("text") or "").strip()
-    if len(text) >= 25:
-        return False
     images = page.get_images(full=False)
-    return len(images) > 0 or len(text) == 0
+    if len(text) < 25:
+        return len(images) > 0 or len(text) == 0
+
+    if not images:
+        return False
+
+    page_area = float(page.rect.width * page.rect.height)
+    if page_area <= 0:
+        return False
+
+    max_img_ratio = 0.0
+    for info in page.get_image_info(xrefs=False):
+        bbox = info.get("bbox")
+        if not bbox or len(bbox) < 4:
+            continue
+        iw = max(0.0, float(bbox[2]) - float(bbox[0]))
+        ih = max(0.0, float(bbox[3]) - float(bbox[1]))
+        max_img_ratio = max(max_img_ratio, (iw * ih) / page_area)
+
+    if max_img_ratio < 0.65:
+        return False
+
+    # Searchable scanned PDFs embed invisible OCR text (render mode 3 / GlyphLessFont) over a full-page scan
+    try:
+        traces = page.get_texttrace()
+        if traces:
+            invisible_count = sum(
+                1
+                for t in traces
+                if t.get("type") == 3 or "glyphless" in str(t.get("font", "")).lower()
+            )
+            if invisible_count / len(traces) >= 0.70:
+                return True
+    except Exception:
+        pass
+
+    # Full-page scan image (>= 80% of page area) with zero vector drawings (e.g. no vector table borders)
+    if max_img_ratio >= 0.80 and len(page.get_drawings()) == 0:
+        return True
+
+    return False
 
 
 def _clean_cell_text(val: str | None) -> str:

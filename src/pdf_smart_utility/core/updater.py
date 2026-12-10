@@ -16,6 +16,7 @@ import json
 import re
 import ssl
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -42,6 +43,10 @@ _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _DOWNLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB
 _MAX_INSTALLER_BYTES = 1024 * 1024 * 1024  # 1 GB safety cap
 _DEFAULT_INSTALLER_NAME = "PDFSmartUtility_Setup.exe"
+
+
+def _default_installer_name() -> str:
+    return "PDFSmartUtility_macOS.dmg" if sys.platform == "darwin" else _DEFAULT_INSTALLER_NAME
 
 
 class UpdateError(Exception):
@@ -180,13 +185,33 @@ def check_for_updates(
         latest_ver = str(manifest.get("version", "")).strip()
         if not latest_ver:
             raise UpdateError("version.json is missing the 'version' field.")
-        installer_name = sanitize_filename(
-            str(manifest.get("installer_name", _DEFAULT_INSTALLER_NAME))
-        )
-        download_url = str(
-            manifest.get("download_url")
-            or f"https://github.com/{slug}/releases/latest/download/{installer_name}"
-        ).strip()
+
+        platforms = manifest.get("platforms") if isinstance(manifest.get("platforms"), dict) else {}
+        if sys.platform == "darwin":
+            mac_info = platforms.get("darwin") if isinstance(platforms.get("darwin"), dict) else {}
+            raw_name = mac_info.get("installer_name") or manifest.get("mac_installer_name") or ""
+            raw_url = mac_info.get("download_url") or manifest.get("mac_download_url") or ""
+            raw_sha = mac_info.get("sha256") or manifest.get("mac_sha256") or ""
+            raw_size = mac_info.get("size_bytes") or manifest.get("mac_size_bytes") or 0
+            if not raw_name and not raw_url:
+                raise UpdateError("version.json does not list a macOS package; falling back to release assets.")
+            installer_name = sanitize_filename(str(raw_name or _default_installer_name()))
+            download_url = str(
+                raw_url or f"https://github.com/{slug}/releases/latest/download/{installer_name}"
+            ).strip()
+        else:
+            win_info = platforms.get("windows") if isinstance(platforms.get("windows"), dict) else {}
+            installer_name = sanitize_filename(
+                str(win_info.get("installer_name") or manifest.get("installer_name") or _DEFAULT_INSTALLER_NAME)
+            )
+            download_url = str(
+                win_info.get("download_url")
+                or manifest.get("download_url")
+                or f"https://github.com/{slug}/releases/latest/download/{installer_name}"
+            ).strip()
+            raw_sha = win_info.get("sha256") or manifest.get("sha256") or ""
+            raw_size = win_info.get("size_bytes") or manifest.get("size_bytes") or 0
+
         if not is_trusted_github_url(download_url):
             raise UpdateError(f"Manifest download URL is not a trusted GitHub URL: {download_url}")
         return UpdateInfo(
@@ -194,8 +219,8 @@ def check_for_updates(
             latest_version=latest_ver,
             update_available=is_newer_version(latest_ver, current_version),
             download_url=download_url,
-            sha256=str(manifest.get("sha256", "")).strip().lower(),
-            size_bytes=int(manifest.get("size_bytes", 0) or 0),
+            sha256=str(raw_sha).strip().lower(),
+            size_bytes=int(raw_size or 0),
             release_notes=str(manifest.get("release_notes", "")).strip(),
             installer_name=installer_name,
         )
@@ -209,17 +234,28 @@ def check_for_updates(
 
         assets = rel.get("assets", [])
         chosen_asset = None
-        for asset in assets:
-            name = str(asset.get("name", ""))
-            if name.lower().endswith("_setup.exe") or name.lower().endswith(".exe"):
-                chosen_asset = asset
-                if "setup" in name.lower():
-                    break
-
-        if not chosen_asset:
-            raise UpdateError(
-                f"Release {latest_ver} does not contain a Windows installer (.exe) asset."
-            )
+        if sys.platform == "darwin":
+            for asset in assets:
+                name = str(asset.get("name", "")).lower()
+                if name.endswith(".dmg") or name.endswith(".pkg") or (name.endswith(".zip") and "mac" in name):
+                    chosen_asset = asset
+                    if name.endswith(".dmg"):
+                        break
+            if not chosen_asset:
+                raise UpdateError(
+                    f"Release {latest_ver} does not contain a macOS installer (.dmg/.pkg) asset."
+                )
+        else:
+            for asset in assets:
+                name = str(asset.get("name", ""))
+                if name.lower().endswith("_setup.exe") or name.lower().endswith(".exe"):
+                    chosen_asset = asset
+                    if "setup" in name.lower():
+                        break
+            if not chosen_asset:
+                raise UpdateError(
+                    f"Release {latest_ver} does not contain a Windows installer (.exe) asset."
+                )
 
         dl_url = str(chosen_asset.get("browser_download_url", "")).strip()
         if not is_trusted_github_url(dl_url):
@@ -233,7 +269,7 @@ def check_for_updates(
             sha256="",
             size_bytes=int(chosen_asset.get("size", 0) or 0),
             release_notes=str(rel.get("body", "")).strip(),
-            installer_name=sanitize_filename(str(chosen_asset.get("name", _DEFAULT_INSTALLER_NAME))),
+            installer_name=sanitize_filename(str(chosen_asset.get("name", _default_installer_name()))),
         )
 
 
@@ -270,11 +306,13 @@ def download_and_verify_update(
     updates_dir = dest_dir or (get_app_data_dir() / "updates")
     updates_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_name = sanitize_filename(info.installer_name or _DEFAULT_INSTALLER_NAME)
-    if not safe_name.lower().endswith(".exe"):
-        safe_name += ".exe"
-    final_path = updates_dir / f"{Path(safe_name).stem}_v{sanitize_filename(info.latest_version)}.exe"
-    part_path = final_path.with_suffix(".exe.part")
+    safe_name = sanitize_filename(info.installer_name or _default_installer_name())
+    suffix = Path(safe_name).suffix
+    if not suffix:
+        suffix = ".dmg" if sys.platform == "darwin" else ".exe"
+        safe_name += suffix
+    final_path = updates_dir / f"{Path(safe_name).stem}_v{sanitize_filename(info.latest_version)}{suffix}"
+    part_path = final_path.with_suffix(f"{suffix}.part")
 
     req = urllib.request.Request(
         info.download_url,
@@ -332,9 +370,12 @@ def download_and_verify_update(
 
 
 def launch_installer(installer_path: Path) -> None:
-    """Launch the downloaded Inno Setup installer to upgrade and restart PDF Smart Utility."""
+    """Launch the downloaded installer (Inno Setup on Windows, DMG/PKG via open on macOS)."""
     if not installer_path.is_file():
         raise UpdateError(f"Installer not found: {installer_path}")
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", str(installer_path)], close_fds=True)
+        return
     subprocess.Popen(
         [
             str(installer_path),

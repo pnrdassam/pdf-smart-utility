@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -171,6 +172,8 @@ def _run_tesseract_tsv(
                 "y0": top,
                 "x1": left + width,
                 "y1": top + height,
+                "w": width,
+                "h": height,
                 "cx": left + width / 2.0,
                 "cy": top + height / 2.0,
             }
@@ -267,8 +270,22 @@ def detect_best_scan_rotation(
     return best_rot
 
 
-def _detect_grid_lines(gray: np.ndarray) -> tuple[list[int], list[int], np.ndarray]:
-    """Detect horizontal and vertical table grid line coordinates and return their combined mask."""
+def _cluster_line_positions(proj: np.ndarray, min_len: int, min_gap: int = 10) -> list[int]:
+    """Cluster 1D line-projection indices into sorted line center coordinates."""
+    idxs = np.where(proj >= min_len)[0]
+    if len(idxs) == 0:
+        return []
+    clusters: list[list[int]] = [[int(idxs[0])]]
+    for pos in idxs[1:]:
+        if int(pos) - clusters[-1][-1] <= min_gap:
+            clusters[-1].append(int(pos))
+        else:
+            clusters.append([int(pos)])
+    return [int(np.mean(c)) for c in clusters]
+
+
+def _extract_morph_lines(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Extract horizontal, vertical, and combined table grid line masks from a grayscale image."""
     h, w = gray.shape[:2]
     inv = cv2.adaptiveThreshold(
         cv2.bitwise_not(gray),
@@ -288,24 +305,59 @@ def _detect_grid_lines(gray: np.ndarray) -> tuple[list[int], list[int], np.ndarr
     h_lines_img = cv2.dilate(cv2.erode(inv, h_kernel, iterations=1), h_kernel, iterations=1)
     v_lines_img = cv2.dilate(cv2.erode(inv, v_kernel, iterations=1), v_kernel, iterations=1)
     lines_mask = cv2.bitwise_or(h_lines_img, v_lines_img)
+    return h_lines_img, v_lines_img, lines_mask
 
+
+def detect_table_regions(
+    gray: np.ndarray,
+) -> tuple[list[tuple[tuple[int, int, int, int], list[int], list[int]]], np.ndarray]:
+    """Detect independent bordered table regions and their local (x_lines, y_lines) grids.
+
+    Returns (regions, lines_mask) where each region is ((tx0, ty0, tx1, ty1), x_lines, y_lines)
+    sorted top-to-bottom.
+    """
+    h, w = gray.shape[:2]
+    h_lines_img, v_lines_img, lines_mask = _extract_morph_lines(gray)
+
+    # Connect slight corner gaps so each distinct table forms one external contour
+    connected = cv2.dilate(lines_mask, np.ones((7, 7), np.uint8), iterations=1)
+    contours, _ = cv2.findContours(connected, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    regions: list[tuple[tuple[int, int, int, int], list[int], list[int]]] = []
+    min_w = max(60, int(w * 0.22))
+    min_h = 40
+
+    for cnt in contours:
+        tx, ty, tw, th = cv2.boundingRect(cnt)
+        if tw < min_w or th < min_h:
+            continue
+
+        h_crop = h_lines_img[ty : ty + th, tx : tx + tw]
+        v_crop = v_lines_img[ty : ty + th, tx : tx + tw]
+
+        h_proj = np.sum(h_crop > 0, axis=1)
+        v_proj = np.sum(v_crop > 0, axis=0)
+
+        local_y = _cluster_line_positions(h_proj, max(30, int(tw * 0.40)))
+        local_x = _cluster_line_positions(v_proj, max(25, int(th * 0.35)))
+
+        if len(local_x) >= 3 and len(local_y) >= 3:
+            x_lines = [tx + x for x in local_x]
+            y_lines = [ty + y for y in local_y]
+            regions.append(((tx, ty, tx + tw, ty + th), x_lines, y_lines))
+
+    regions.sort(key=lambda item: item[0][1])
+    return regions, lines_mask
+
+
+def _detect_grid_lines(gray: np.ndarray) -> tuple[list[int], list[int], np.ndarray]:
+    """Detect horizontal and vertical table grid line coordinates and return their combined mask."""
+    h, w = gray.shape[:2]
+    h_lines_img, v_lines_img, lines_mask = _extract_morph_lines(gray)
     h_proj = np.sum(h_lines_img > 0, axis=1)
     v_proj = np.sum(v_lines_img > 0, axis=0)
-
-    def _cluster_positions(proj: np.ndarray, min_len: int, min_gap: int = 10) -> list[int]:
-        idxs = np.where(proj >= min_len)[0]
-        if len(idxs) == 0:
-            return []
-        clusters: list[list[int]] = [[int(idxs[0])]]
-        for pos in idxs[1:]:
-            if int(pos) - clusters[-1][-1] <= min_gap:
-                clusters[-1].append(int(pos))
-            else:
-                clusters.append([int(pos)])
-        return [int(np.mean(c)) for c in clusters]
-
-    y_lines = _cluster_positions(h_proj, max(40, int(w * 0.22)))
-    x_lines = _cluster_positions(v_proj, max(40, int(h * 0.14)))
+    y_lines = _cluster_line_positions(h_proj, max(40, int(w * 0.22)))
+    x_lines = _cluster_line_positions(v_proj, max(40, int(h * 0.14)))
     return x_lines, y_lines, lines_mask
 
 
@@ -506,13 +558,177 @@ def _words_to_clustered_table(words: list[dict[str, Any]]) -> list[list[TableCel
     return table_rows
 
 
+@dataclass
+class ScannedTableRegion:
+    bbox: tuple[int, int, int, int]
+    headers: list[str]
+    rows: list[list[TableCell]]
+    col_widths_px: list[int]
+
+
+@dataclass
+class ScannedPageContent:
+    image_width: int
+    image_height: int
+    rotation_applied: int
+    tables: list[ScannedTableRegion]
+    text_words: list[dict[str, Any]]
+
+
+def _build_extracted_table(
+    grid_rows: list[list[TableCell]],
+    source_file: str,
+    page_number: int,
+    table_index: int,
+    applied_rot: int,
+    options: ExtractionOptions,
+) -> ExtractedTable:
+    max_cols = max(len(r) for r in grid_rows)
+    for row in grid_rows:
+        while len(row) < max_cols:
+            row.append(TableCell(value="", confidence=None))
+
+    if 0 <= options.header_row_index < len(grid_rows):
+        hdr_cells = grid_rows[options.header_row_index]
+        headers = [
+            cell.value if cell.value else f"Column_{i + 1}" for i, cell in enumerate(hdr_cells)
+        ]
+        data_rows = grid_rows[options.header_row_index + 1 :]
+    else:
+        headers = [f"Column_{i + 1}" for i in range(max_cols)]
+        data_rows = grid_rows
+
+    table = ExtractedTable(
+        source_file=Path(source_file).name,
+        page_number=page_number,
+        table_index=table_index,
+        headers=headers,
+        rows=data_rows,
+        extraction_method="ocr",
+        page_rotation_applied=applied_rot,
+    )
+    table.recalculate_confidence(options.low_confidence_threshold)
+    return table
+
+
+def extract_scanned_page_content(
+    page: fitz.Page,
+    ocr_dpi: int = 260,
+    auto_rotate: bool = True,
+    auto_deskew: bool = True,
+) -> ScannedPageContent:
+    """Extract all bordered tables and non-table OCR words from a scanned PDF page."""
+    tesseract_exe, tessdata_dir = find_tesseract_executable()
+    if tesseract_exe is None:
+        raise OCREngineError(
+            "Offline Tesseract OCR executable was not found. "
+            "Please reinstall PDF Smart Utility or install Tesseract OCR locally."
+        )
+
+    dpi = max(240, min(300, int(ocr_dpi)))
+    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+    img_rgb = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    bgr = cv2.cvtColor(np.array(img_rgb), cv2.COLOR_RGB2BGR)
+
+    applied_rot = 0
+    with safe_temp_dir("pdfsmart_ocr_") as tmp_dir:
+        if auto_rotate:
+            best_rot = detect_best_scan_rotation(bgr, tmp_dir, tesseract_exe, tessdata_dir)
+            if best_rot:
+                bgr = rotate_image_90(bgr, best_rot)
+                applied_rot = best_rot
+
+        if auto_deskew:
+            bgr, _ = deskew_image(bgr)
+
+        enhanced = enhance_for_ocr(bgr)
+        img_h, img_w = enhanced.shape[:2]
+        regions, lines_mask = detect_table_regions(enhanced)
+
+        ocr_input = enhanced.copy()
+        if regions:
+            dilated_mask = cv2.dilate(lines_mask, np.ones((3, 3), np.uint8), iterations=1)
+            ocr_input[dilated_mask > 0] = 255
+
+        proc_path = tmp_dir / "page_proc.png"
+        cv2.imwrite(str(proc_path), ocr_input)
+
+        # Use psm 3 for text-only pages (better paragraph/layout), psm 6 when tables exist
+        primary_psm = 6 if regions else 3
+        words = _run_tesseract_tsv(proc_path, tesseract_exe, tessdata_dir, lang="eng", psm=primary_psm)
+        if not words or len(words) < 5:
+            alt_psm = 3 if primary_psm == 6 else 6
+            alt_words = _run_tesseract_tsv(proc_path, tesseract_exe, tessdata_dir, lang="eng", psm=alt_psm)
+            if len(alt_words) > len(words):
+                words = alt_words
+        if not words or len(words) < 5:
+            words_11 = _run_tesseract_tsv(proc_path, tesseract_exe, tessdata_dir, lang="eng", psm=11)
+            if len(words_11) > len(words):
+                words = words_11
+
+        tables: list[ScannedTableRegion] = []
+        table_bboxes: list[tuple[int, int, int, int]] = []
+
+        for bbox, x_lines, y_lines in regions:
+            tx0, ty0, tx1, ty1 = bbox
+            region_words = [
+                w
+                for w in words
+                if (tx0 - 6) <= w["cx"] <= (tx1 + 6) and (ty0 - 6) <= w["cy"] <= (ty1 + 6)
+            ]
+            grid_rows = _words_to_grid_table(
+                region_words,
+                x_lines,
+                y_lines,
+                ocr_input=ocr_input,
+                tmp_dir=tmp_dir,
+                tesseract_exe=tesseract_exe,
+                tessdata_dir=tessdata_dir,
+            )
+            if not grid_rows:
+                continue
+            max_cols = max(len(r) for r in grid_rows)
+            for r in grid_rows:
+                while len(r) < max_cols:
+                    r.append(TableCell(value="", confidence=None))
+            headers = [c.value for c in grid_rows[0]]
+            data_rows = grid_rows[1:]
+            col_widths_px = [x_lines[i + 1] - x_lines[i] for i in range(len(x_lines) - 1)]
+            tables.append(
+                ScannedTableRegion(
+                    bbox=bbox,
+                    headers=headers,
+                    rows=data_rows,
+                    col_widths_px=col_widths_px,
+                )
+            )
+            table_bboxes.append(bbox)
+
+        outside_words = [
+            w
+            for w in words
+            if not any(
+                (bx0 - 6) <= w["cx"] <= (bx1 + 6) and (by0 - 6) <= w["cy"] <= (by1 + 6)
+                for bx0, by0, bx1, by1 in table_bboxes
+            )
+        ]
+
+    return ScannedPageContent(
+        image_width=img_w,
+        image_height=img_h,
+        rotation_applied=applied_rot,
+        tables=tables,
+        text_words=outside_words,
+    )
+
+
 def extract_table_via_ocr(
     page: fitz.Page,
     source_file: str,
     page_number: int,
     options: ExtractionOptions,
 ) -> list[ExtractedTable]:
-    """Render a PDF page, auto-rotate (4-way), deskew, erase borders, and extract table via local Tesseract."""
+    """Render a PDF page, auto-rotate (4-way), deskew, erase borders, and extract tables via local Tesseract."""
     tesseract_exe, tessdata_dir = find_tesseract_executable()
     if tesseract_exe is None:
         raise OCREngineError(
@@ -549,11 +765,11 @@ def extract_table_via_ocr(
             bgr, _ = deskew_image(bgr)
 
         enhanced = enhance_for_ocr(bgr)
-        x_lines, y_lines, lines_mask = _detect_grid_lines(enhanced)
+        regions, lines_mask = detect_table_regions(enhanced)
 
         # Erase detected table grid lines before OCR so borders never interfere with Tesseract
         ocr_input = enhanced.copy()
-        if len(x_lines) >= 2 or len(y_lines) >= 2:
+        if regions:
             dilated_mask = cv2.dilate(lines_mask, np.ones((3, 3), np.uint8), iterations=1)
             ocr_input[dilated_mask > 0] = 255
 
@@ -570,11 +786,16 @@ def extract_table_via_ocr(
         if not words:
             return []
 
-        grid_rows: list[list[TableCell]] = []
-        used_grid_lines = False
-        if len(x_lines) >= 3 and len(y_lines) >= 3:
+        extracted_tables: list[ExtractedTable] = []
+        for idx, (bbox, x_lines, y_lines) in enumerate(regions, start=1):
+            tx0, ty0, tx1, ty1 = bbox
+            region_words = [
+                w
+                for w in words
+                if (tx0 - 6) <= w["cx"] <= (tx1 + 6) and (ty0 - 6) <= w["cy"] <= (ty1 + 6)
+            ]
             grid_rows = _words_to_grid_table(
-                words,
+                region_words,
                 x_lines,
                 y_lines,
                 ocr_input=ocr_input,
@@ -582,45 +803,34 @@ def extract_table_via_ocr(
                 tesseract_exe=tesseract_exe,
                 tessdata_dir=tessdata_dir,
             )
-            used_grid_lines = bool(grid_rows)
-        if not grid_rows:
-            clustered = _words_to_clustered_table(words)
-            if clustered:
-                if options.mode == "manual":
+            if grid_rows:
+                extracted_tables.append(
+                    _build_extracted_table(
+                        grid_rows, source_file, page_number, idx, applied_rot, options
+                    )
+                )
+
+        if extracted_tables:
+            return extracted_tables
+
+        # Fallback: borderless table clustering
+        clustered = _words_to_clustered_table(words)
+        grid_rows = []
+        if clustered:
+            if options.mode == "manual":
+                grid_rows = clustered
+            else:
+                from pdf_smart_utility.core.pdf_extractor import is_likely_tabular_matrix
+
+                raw_matrix = [[c.value for c in row] for row in clustered]
+                if is_likely_tabular_matrix(raw_matrix, has_grid_lines=False):
                     grid_rows = clustered
-                else:
-                    from pdf_smart_utility.core.pdf_extractor import is_likely_tabular_matrix
 
-                    raw_matrix = [[c.value for c in row] for row in clustered]
-                    if is_likely_tabular_matrix(raw_matrix, has_grid_lines=False):
-                        grid_rows = clustered
+        if not grid_rows:
+            return []
 
-    if not grid_rows:
-        return []
-
-    max_cols = max(len(r) for r in grid_rows)
-    for row in grid_rows:
-        while len(row) < max_cols:
-            row.append(TableCell(value="", confidence=None))
-
-    if 0 <= options.header_row_index < len(grid_rows):
-        hdr_cells = grid_rows[options.header_row_index]
-        headers = [
-            cell.value if cell.value else f"Column_{i + 1}" for i, cell in enumerate(hdr_cells)
+        return [
+            _build_extracted_table(
+                grid_rows, source_file, page_number, 1, applied_rot, options
+            )
         ]
-        data_rows = grid_rows[options.header_row_index + 1 :]
-    else:
-        headers = [f"Column_{i + 1}" for i in range(max_cols)]
-        data_rows = grid_rows
-
-    table = ExtractedTable(
-        source_file=Path(source_file).name,
-        page_number=page_number,
-        table_index=1,
-        headers=headers,
-        rows=data_rows,
-        extraction_method="ocr",
-        page_rotation_applied=applied_rot,
-    )
-    table.recalculate_confidence(options.low_confidence_threshold)
-    return [table]

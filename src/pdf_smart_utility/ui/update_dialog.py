@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
@@ -182,12 +183,19 @@ class UpdateDialog(QDialog):
 
     def _on_downloaded(self, installer_path: Path) -> None:
         self.progress.setValue(1000)
-        self.status_lbl.setText("Verified! Launching installer to upgrade and restart...")
+        self.status_lbl.setText("Verified! Launching installer to upgrade...")
         try:
             launch_installer(installer_path)
         except Exception as exc:
             self._on_error(f"Downloaded update, but could not launch installer: {exc}")
             return
+        if sys.platform == "darwin":
+            QMessageBox.information(
+                self,
+                "Update Ready",
+                "The verified update package has been opened in Finder.\n\n"
+                "PDF Smart Utility will now quit so you can drag the new version into Applications.",
+            )
         self.accept()
         app = QApplication.instance()
         if app is not None:

@@ -896,15 +896,24 @@ class TaskCompleteDialog(QDialog):
 
     def _open_folder(self) -> None:
         import os
+        import subprocess
+        import sys
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
 
         if not self._saved_files:
             return
-        folder = self._saved_files[0].parent
+        target = self._saved_files[0]
+        folder = target.parent
         if hasattr(os, "startfile"):
             try:
                 os.startfile(str(folder))  # type: ignore[attr-defined]
+                return
+            except OSError:
+                pass
+        if sys.platform == "darwin":
+            try:
+                subprocess.Popen(["open", "-R", str(target)], close_fds=True)
                 return
             except OSError:
                 pass

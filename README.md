@@ -1,7 +1,7 @@
 # PDF Smart Utility – Offline Desktop Edition
 
-**Version:** 1.0.0  
-**Platform:** Windows 10 & Windows 11 (64-bit)  
+**Version:** 1.1.0  
+**Platforms:** Windows 10 & Windows 11 (64-bit) · macOS 11+ (Apple Silicon & Intel)  
 **Operation Mode:** 100% Offline / Local Processing Only
 
 ---
@@ -88,3 +88,30 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm build\pdf_smart_utility.spec
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" build\installer.iss
 ```
+
+---
+
+## macOS Support (Apple Silicon & Intel)
+
+### Running From Source (macOS)
+```bash
+# Optional: install offline Tesseract OCR (and dylibbundler if building a self-contained .dmg)
+brew install tesseract
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python main.py
+```
+
+### Building the macOS `.app` Bundle & `.dmg` Installer
+Run on a Mac:
+```bash
+chmod +x build/build_release_mac.sh
+./build/build_release_mac.sh
+```
+This produces `dist/PDFSmartUtility.app`, `dist/PDFSmartUtility_macOS.dmg`, and `dist/version_mac.json`.
+
+> **macOS Gatekeeper Note (Unsigned App):** If you distribute an unsigned `.app`/`.dmg`, macOS may warn that the developer cannot be verified. Users can right-click **PDFSmartUtility.app → Open**, or run `xattr -cr /Applications/PDFSmartUtility.app`.
+
+Per-user settings and history on macOS are stored in `~/Library/Application Support/PDFSmartUtility`.

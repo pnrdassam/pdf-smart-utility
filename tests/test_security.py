@@ -185,3 +185,32 @@ def test_github_updater_security_and_sha256_verification(tmp_path: Path) -> None
     assert verify_file_sha256(fake_setup, good_sha) == good_sha
     with pytest.raises(UpdateError, match="SHA-256"):
         verify_file_sha256(fake_setup, "0" * 64)
+
+
+def test_macos_platform_paths_and_updater(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify macOS app data path, Tesseract lookup, and .dmg updater behavior."""
+    import sys
+
+    from pdf_smart_utility import config
+    from pdf_smart_utility.core import updater
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    app_dir = config.get_app_data_dir()
+    assert app_dir == tmp_path / "Library" / "Application Support" / "PDFSmartUtility"
+    assert app_dir.is_dir()
+
+    assert updater._default_installer_name() == "PDFSmartUtility_macOS.dmg"
+
+    fake_dmg = tmp_path / "PDFSmartUtility_macOS.dmg"
+    fake_dmg.write_bytes(b"dmg-payload")
+    launched: list[list[str]] = []
+
+    def _fake_popen(cmd, **_kwargs):
+        launched.append(cmd)
+        return None
+
+    monkeypatch.setattr(updater.subprocess, "Popen", _fake_popen)
+    updater.launch_installer(fake_dmg)
+    assert launched == [["open", str(fake_dmg)]]

@@ -651,3 +651,289 @@ def test_organize_rotate_delete_and_protect_pdf(sample_pdfs: dict[str, Path], tm
         assert doc2.page_count == 2
 
 
+def test_pdf_to_word_scanned_mixed_headings_and_multiple_tables(tmp_path: Path) -> None:
+    """Verify a scanned page with headings + multiple distinct tables preserves headings and each table."""
+    import io
+
+    from docx import Document
+    from docx.enum.section import WD_ORIENT
+    from PIL import Image, ImageDraw, ImageFont
+
+    from pdf_smart_utility.core.pdf_to_word import convert_pdf_to_word
+
+    ok, _ = get_tesseract_status()
+    if not ok:
+        pytest.skip("Tesseract OCR not installed")
+
+    img = Image.new("RGB", (1650, 2200), "white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font_hdr = ImageFont.truetype("arialbd.ttf", 34)
+        font_cell = ImageFont.truetype("arial.ttf", 28)
+    except OSError:
+        font_hdr = ImageFont.load_default()
+        font_cell = ImageFont.load_default()
+
+    # Right-aligned Annexure header and Section A heading
+    draw.text((1300, 70), "Annexure-1", fill="black", font=font_hdr)
+    draw.text((120, 160), "A. Government Recruitments", fill="black", font=font_hdr)
+
+    # Table 1: 3 columns, 3 rows
+    t1_x = [120, 260, 1050, 1520]
+    t1_y = [240, 330, 420, 510]
+    for y in t1_y:
+        draw.line([(t1_x[0], y), (t1_x[-1], y)], fill="black", width=3)
+    for x in t1_x:
+        draw.line([(x, t1_y[0]), (x, t1_y[-1])], fill="black", width=3)
+    t1_data = [
+        ["Sl. No.", "Year", "Recruited"],
+        ["1", "2021 - 2025", "1200"],
+        ["2", "Since 2026", "350"],
+    ]
+    for r_i, row in enumerate(t1_data):
+        for c_i, val in enumerate(row):
+            draw.text((t1_x[c_i] + 15, t1_y[r_i] + 25), val, fill="black", font=font_cell)
+
+    # Section B heading
+    draw.text((120, 620), "B. Flagship Schemes Details", fill="black", font=font_hdr)
+
+    # Table 2: 4 columns, 3 rows (different column layout)
+    t2_x = [120, 260, 650, 1100, 1520]
+    t2_y = [700, 790, 880, 970]
+    for y in t2_y:
+        draw.line([(t2_x[0], y), (t2_x[-1], y)], fill="black", width=3)
+    for x in t2_x:
+        draw.line([(x, t2_y[0]), (x, t2_y[-1])], fill="black", width=3)
+    t2_data = [
+        ["Sl. No.", "Scheme Name", "Status", "Remarks"],
+        ["1", "Orunodoi", "Active", "Completed"],
+        ["2", "Jal Jeevan", "Ongoing", "Phase II"],
+    ]
+    for r_i, row in enumerate(t2_data):
+        for c_i, val in enumerate(row):
+            draw.text((t2_x[c_i] + 15, t2_y[r_i] + 25), val, fill="black", font=font_cell)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    pdf_path = tmp_path / "mixed_scan.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, stream=buf.getvalue())
+    doc.save(str(pdf_path))
+    doc.close()
+
+    docx_path = tmp_path / "mixed_scan.docx"
+    rep = convert_pdf_to_word(pdf_path, docx_path, auto_ocr_scans=True)
+    assert rep.success
+    assert rep.verified_openable
+    assert rep.tables_converted == 2
+
+    wdoc = Document(str(docx_path))
+    assert wdoc.sections[0].orientation == WD_ORIENT.PORTRAIT
+    assert len(wdoc.tables) == 2
+    assert len(wdoc.tables[0].columns) == 3
+    assert len(wdoc.tables[1].columns) == 4
+
+    para_text = " ".join(p.text for p in wdoc.paragraphs)
+    assert "Annexure-1" in para_text
+    assert "Government Recruitments" in para_text
+    assert "Flagship Schemes" in para_text
+
+
+def test_pdf_to_word_searchable_scanned_pdf_with_ocr_layer(tmp_path: Path) -> None:
+    """Verify a scanned PDF that already has an invisible OCR text layer (render_mode=3) is still treated as scanned."""
+    import io
+
+    from docx import Document
+    from PIL import Image, ImageDraw, ImageFont
+
+    from pdf_smart_utility.core.pdf_extractor import is_scanned_page
+    from pdf_smart_utility.core.pdf_to_word import convert_pdf_to_word
+
+    ok, _ = get_tesseract_status()
+    if not ok:
+        pytest.skip("Tesseract OCR not installed")
+
+    img = Image.new("RGB", (1400, 1980), "white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("arial.ttf", 28)
+    except OSError:
+        font = ImageFont.load_default()
+
+    draw.text((100, 80), "Annexure-1", fill="black", font=font)
+    tx = [100, 260, 760, 1300]
+    ty = [180, 270, 360, 450]
+    for y in ty:
+        draw.line([(tx[0], y), (tx[-1], y)], fill="black", width=3)
+    for x in tx:
+        draw.line([(x, ty[0]), (x, ty[-1])], fill="black", width=3)
+
+    rows = [
+        ["Sl. No.", "Scheme Name", "Status"],
+        ["1", "Orunodoi", "Active"],
+        ["2", "Jal Jeevan", "Ongoing"],
+    ]
+    for r_i, row in enumerate(rows):
+        for c_i, val in enumerate(row):
+            draw.text((tx[c_i] + 15, ty[r_i] + 25), val, fill="black", font=font)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    pdf_path = tmp_path / "searchable_scan.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, stream=buf.getvalue())
+    # Embed invisible OCR text layer (render_mode=3) >= 25 chars just like scanner/OCR PDFs
+    page.insert_text(
+        (50, 100),
+        "Annexure-1 Sl. No. Scheme Name Status 1 Orunodoi Active 2 Jal Jeevan Ongoing",
+        render_mode=3,
+    )
+    assert is_scanned_page(page) is True
+    doc.save(str(pdf_path))
+    doc.close()
+
+    docx_path = tmp_path / "searchable_scan.docx"
+    rep = convert_pdf_to_word(pdf_path, docx_path, auto_ocr_scans=True)
+    assert rep.success
+    assert rep.ocr_pages_count == 1
+    assert rep.tables_converted == 1
+
+    wdoc = Document(str(docx_path))
+    assert len(wdoc.tables) == 1
+    assert len(wdoc.tables[0].columns) == 3
+    # Ensure raw full-page scan image was NOT embedded as a picture
+    assert len(wdoc.inline_shapes) == 0
+
+
+def test_pdf_to_word_scanned_cover_letter_not_turned_into_table(tmp_path: Path) -> None:
+    """Verify a scanned cover letter with centered/right-aligned headers is converted as paragraphs, not a table."""
+    import io
+
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from PIL import Image, ImageDraw, ImageFont
+
+    from pdf_smart_utility.core.pdf_to_word import convert_pdf_to_word
+
+    ok, _ = get_tesseract_status()
+    if not ok:
+        pytest.skip("Tesseract OCR not installed")
+
+    img = Image.new("RGB", (1400, 1980), "white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font_b = ImageFont.truetype("arialbd.ttf", 30)
+        font_r = ImageFont.truetype("arial.ttf", 28)
+    except OSError:
+        font_b = ImageFont.load_default()
+        font_r = ImageFont.load_default()
+
+    draw.text((1120, 90), "URGENT", fill="black", font=font_b)
+    draw.text((480, 170), "GOVERNMENT OF ASSAM", fill="black", font=font_b)
+    draw.text((430, 215), "OFFICE OF THE CHIEF MINISTER", fill="black", font=font_b)
+    draw.text((620, 260), "DISPUR", fill="black", font=font_b)
+    draw.text((820, 340), "U.O. No. ADDL.CS/CMO/07/2026/366", fill="black", font=font_b)
+    draw.text((150, 440), "Seniormost Secretary (All Departments) - U/O", fill="black", font=font_b)
+    draw.text((150, 520), "Sub: Departmental Achievement report for 2026", fill="black", font=font_b)
+    draw.text(
+        (150, 620),
+        "With reference to the proposed Press Meet, you are requested to furnish",
+        fill="black",
+        font=font_r,
+    )
+    draw.text((150, 665), "the major achievements during the Calendar Year 2026.", fill="black", font=font_r)
+    draw.text((220, 740), "a) Duly filled-in Annexure-I;", fill="black", font=font_r)
+    draw.text((220, 790), "b) Progress of EAP, SOPD, RIDF schemes;", fill="black", font=font_r)
+    draw.text((150, 880), "Enclo: Annexure-1", fill="black", font=font_b)
+    draw.text((900, 980), "Additional Chief Secretary to CM", fill="black", font=font_b)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    pdf_path = tmp_path / "cover_letter_scan.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, stream=buf.getvalue())
+    doc.save(str(pdf_path))
+    doc.close()
+
+    docx_path = tmp_path / "cover_letter_scan.docx"
+    rep = convert_pdf_to_word(pdf_path, docx_path, auto_ocr_scans=True)
+    assert rep.success
+    assert rep.tables_converted == 0
+
+    wdoc = Document(str(docx_path))
+    assert len(wdoc.tables) == 0
+    all_text = "\n".join(p.text for p in wdoc.paragraphs)
+    assert "GOVERNMENT OF ASSAM" in all_text
+    assert "URGENT" in all_text
+    assert "Annexure-1" in all_text
+    urgent_paras = [p for p in wdoc.paragraphs if "URGENT" in p.text]
+    assert urgent_paras and urgent_paras[0].alignment == WD_ALIGN_PARAGRAPH.RIGHT
+    gov_paras = [p for p in wdoc.paragraphs if "GOVERNMENT OF ASSAM" in p.text]
+    assert gov_paras and gov_paras[0].alignment == WD_ALIGN_PARAGRAPH.CENTER
+
+
+def test_pdf_to_word_digital_letter_alignment_and_transparent_image(tmp_path: Path) -> None:
+    """Verify digital letter preserves center/right alignment, tab rows, and composites transparent images without black boxes."""
+    import io
+
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from PIL import Image, ImageDraw
+
+    from pdf_smart_utility.core.pdf_to_word import convert_pdf_to_word
+
+    # Create a transparent RGBA signature image (black stroke on transparent background)
+    sig_img = Image.new("RGBA", (240, 80), (0, 0, 0, 0))
+    d_sig = ImageDraw.Draw(sig_img)
+    d_sig.line([(20, 60), (220, 20)], fill=(0, 0, 128, 255), width=4)
+    sig_buf = io.BytesIO()
+    sig_img.save(sig_buf, format="PNG")
+
+    pdf_path = tmp_path / "digital_letter.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((440, 45), "Assembly Urgent", fontsize=12)
+    page.insert_text((210, 95), "GOVERNMENT OF ASSAM", fontsize=12)
+    page.insert_text((175, 112), "PANCHAYAT AND RURAL DEVELOPMENT", fontsize=11)
+    page.insert_text((72, 160), "From :", fontsize=11)
+    page.insert_text((160, 160), "Under Secretary to the Govt. of Assam", fontsize=11)
+    page.insert_image(fitz.Rect(330, 320, 480, 370), stream=sig_buf.getvalue())
+    doc.save(str(pdf_path))
+    doc.close()
+
+    docx_path = tmp_path / "digital_letter.docx"
+    rep = convert_pdf_to_word(pdf_path, docx_path, include_images=True)
+    assert rep.success
+    assert rep.verified_openable
+
+    wdoc = Document(str(docx_path))
+    texts = [p.text for p in wdoc.paragraphs if p.text.strip()]
+    assert any("Assembly Urgent" in t for t in texts)
+    assert any("GOVERNMENT OF ASSAM" in t for t in texts)
+    # "From :" and "Under Secretary..." on same row should be combined with a tab
+    assert any("From :" in t and "\t" in t and "Under Secretary" in t for t in texts)
+
+    urgent_p = [p for p in wdoc.paragraphs if "Assembly Urgent" in p.text][0]
+    assert urgent_p.alignment == WD_ALIGN_PARAGRAPH.RIGHT
+    gov_p = [p for p in wdoc.paragraphs if "GOVERNMENT OF ASSAM" in p.text][0]
+    assert gov_p.alignment == WD_ALIGN_PARAGRAPH.CENTER
+
+    # Ensure the extracted image in the docx has white background (not solid black!)
+    assert len(wdoc.inline_shapes) == 1
+    r_id = wdoc.inline_shapes[0]._inline.graphic.graphicData.pic.blipFill.blip.embed
+    img_part = wdoc.part.related_parts[r_id]
+    out_pil = Image.open(io.BytesIO(img_part.blob)).convert("RGB")
+    # Top-left corner pixel should be white (255,255,255), not black (0,0,0)
+    assert out_pil.getpixel((0, 0)) == (255, 255, 255)
+
+
+
+
+
+

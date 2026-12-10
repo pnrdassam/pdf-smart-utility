@@ -8,13 +8,13 @@ APP_STYLESHEET = """
 QMainWindow {
     background-color: #F1F5F9;
     color: #0F172A;
-    font-family: "Segoe UI", "Calibri", sans-serif;
+    font-family: "-apple-system", "SF Pro Text", "Helvetica Neue", "Segoe UI", "Calibri", sans-serif;
     font-size: 13px;
 }
 
 QWidget {
     color: #0F172A;
-    font-family: "Segoe UI", "Calibri", sans-serif;
+    font-family: "-apple-system", "SF Pro Text", "Helvetica Neue", "Segoe UI", "Calibri", sans-serif;
     font-size: 13px;
 }
 

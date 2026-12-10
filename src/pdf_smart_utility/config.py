@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -50,11 +51,20 @@ def get_exe_dir() -> Path:
 
 def get_app_data_dir() -> Path:
     """Return per-user local application data directory (no admin privileges required)."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        base = Path(local_app_data) / "PDFSmartUtility"
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            base = Path(local_app_data) / "PDFSmartUtility"
+        else:
+            base = Path.home() / ".pdf_smart_utility"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / "PDFSmartUtility"
     else:
-        base = Path.home() / ".pdf_smart_utility"
+        xdg_data = os.environ.get("XDG_DATA_HOME")
+        if xdg_data:
+            base = Path(xdg_data) / "PDFSmartUtility"
+        else:
+            base = Path.home() / ".local" / "share" / "PDFSmartUtility"
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -73,34 +83,82 @@ def find_tesseract_executable() -> tuple[Path | None, Path | None]:
     Returns (tesseract_exe_path, tessdata_dir_path).
     Never accesses the network.
     """
-    candidates: list[Path] = [
-        get_base_dir() / "third_party" / "tesseract" / "tesseract.exe",
-        get_exe_dir() / "third_party" / "tesseract" / "tesseract.exe",
-        get_exe_dir() / "tesseract" / "tesseract.exe",
-        Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
-        Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
+    if sys.platform == "win32":
+        candidates: list[Path] = [
+            get_base_dir() / "third_party" / "tesseract" / "tesseract.exe",
+            get_exe_dir() / "third_party" / "tesseract" / "tesseract.exe",
+            get_exe_dir() / "tesseract" / "tesseract.exe",
+            Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
+            Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
+        ]
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            candidates.append(Path(local_app) / "Programs" / "Tesseract-OCR" / "tesseract.exe")
+
+        for exe in candidates:
+            if exe.is_file():
+                tessdata = exe.parent / "tessdata"
+                return exe, (tessdata if tessdata.is_dir() else None)
+        return None, None
+
+    # macOS / POSIX
+    candidates = [
+        get_base_dir() / "third_party" / "tesseract" / "tesseract",
+        get_exe_dir() / "third_party" / "tesseract" / "tesseract",
+        get_exe_dir().parent / "Resources" / "third_party" / "tesseract" / "tesseract",
+        get_exe_dir() / "tesseract" / "tesseract",
+        Path("/opt/homebrew/bin/tesseract"),
+        Path("/usr/local/bin/tesseract"),
+        Path("/opt/local/bin/tesseract"),
+        Path("/usr/bin/tesseract"),
     ]
-    local_app = os.environ.get("LOCALAPPDATA")
-    if local_app:
-        candidates.append(Path(local_app) / "Programs" / "Tesseract-OCR" / "tesseract.exe")
+    which_tess = shutil.which("tesseract")
+    if which_tess:
+        candidates.append(Path(which_tess))
 
     for exe in candidates:
         if exe.is_file():
-            tessdata = exe.parent / "tessdata"
-            return exe, (tessdata if tessdata.is_dir() else None)
+            tessdata_candidates = [
+                exe.parent / "tessdata",
+                exe.parent.parent / "share" / "tessdata",
+                Path("/opt/homebrew/share/tessdata"),
+                Path("/usr/local/share/tessdata"),
+                Path("/opt/local/share/tessdata"),
+                Path("/usr/share/tesseract-ocr/5/tessdata"),
+                Path("/usr/share/tessdata"),
+            ]
+            tessdata = next(
+                (d for d in tessdata_candidates if d.is_dir() and (d / "eng.traineddata").is_file()),
+                next((d for d in tessdata_candidates if d.is_dir()), None),
+            )
+            return exe, tessdata
     return None, None
 
 
 def find_ghostscript_executable() -> Path | None:
-    """Locate optional bundled or locally installed Ghostscript CLI (gswin64c.exe)."""
-    candidates: list[Path] = [
-        get_base_dir() / "third_party" / "ghostscript" / "gswin64c.exe",
-        get_exe_dir() / "third_party" / "ghostscript" / "gswin64c.exe",
-    ]
-    gs_root = Path(r"C:\Program Files\gs")
-    if gs_root.is_dir():
-        for sub in sorted(gs_root.glob("gs*"), reverse=True):
-            candidates.append(sub / "bin" / "gswin64c.exe")
+    """Locate optional bundled or locally installed Ghostscript CLI."""
+    if sys.platform == "win32":
+        candidates: list[Path] = [
+            get_base_dir() / "third_party" / "ghostscript" / "gswin64c.exe",
+            get_exe_dir() / "third_party" / "ghostscript" / "gswin64c.exe",
+        ]
+        gs_root = Path(r"C:\Program Files\gs")
+        if gs_root.is_dir():
+            for sub in sorted(gs_root.glob("gs*"), reverse=True):
+                candidates.append(sub / "bin" / "gswin64c.exe")
+    else:
+        candidates = [
+            get_base_dir() / "third_party" / "ghostscript" / "gs",
+            get_exe_dir() / "third_party" / "ghostscript" / "gs",
+            get_exe_dir().parent / "Resources" / "third_party" / "ghostscript" / "gs",
+            Path("/opt/homebrew/bin/gs"),
+            Path("/usr/local/bin/gs"),
+            Path("/opt/local/bin/gs"),
+            Path("/usr/bin/gs"),
+        ]
+        which_gs = shutil.which("gs")
+        if which_gs:
+            candidates.append(Path(which_gs))
 
     for exe in candidates:
         if exe.is_file():
