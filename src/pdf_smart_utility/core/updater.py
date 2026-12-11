@@ -297,7 +297,7 @@ def download_and_verify_update(
     dest_dir: Path | None = None,
     progress_callback: Callable[[int, int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
-    timeout: float = 30.0,
+    timeout: float = 60.0,
 ) -> Path:
     """Download the GitHub Release installer, verify SHA-256, and return its local path."""
     if not is_trusted_github_url(info.download_url):
@@ -318,55 +318,84 @@ def download_and_verify_update(
         info.download_url,
         headers={"User-Agent": f"PDFSmartUtility/{APP_VERSION}"},
     )
-    opener = _build_opener()
-    hasher = hashlib.sha256()
-    start_ts = time.perf_counter()
+    max_attempts = 3
+    last_network_exc: Exception | None = None
 
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            total = int(resp.headers.get("Content-Length") or info.size_bytes or 0)
-            if total > _MAX_INSTALLER_BYTES:
-                raise UpdateError("Remote installer exceeds 1 GB safety limit.")
+    for attempt in range(1, max_attempts + 1):
+        if cancel_check and cancel_check():
+            raise UpdateError("Update download cancelled by user.")
 
-            received = 0
-            with part_path.open("wb") as out_fh:
-                while True:
-                    if cancel_check and cancel_check():
-                        raise UpdateError("Update download cancelled by user.")
-                    chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    received += len(chunk)
-                    if received > _MAX_INSTALLER_BYTES:
-                        raise UpdateError("Downloaded installer exceeded 1 GB safety limit.")
-                    out_fh.write(chunk)
-                    hasher.update(chunk)
-                    if progress_callback:
-                        elapsed = max(0.05, time.perf_counter() - start_ts)
-                        speed_mb = (received / (1024 * 1024)) / elapsed
-                        progress_callback(
-                            received,
-                            max(total, received, 1),
-                            f"Downloading v{info.latest_version}: "
-                            f"{format_bytes(received)} / {format_bytes(total or received)} "
-                            f"({speed_mb:.1f} MB/s)",
-                        )
+        opener = _build_opener()
+        hasher = hashlib.sha256()
+        start_ts = time.perf_counter()
 
-        actual_sha = hasher.hexdigest().lower()
-        if info.sha256 and actual_sha != info.sha256.lower():
-            raise UpdateError(
-                f"SHA-256 verification failed for v{info.latest_version}.\n"
-                f"Expected: {info.sha256}\nActual:   {actual_sha}"
-            )
-
-        part_path.replace(final_path)
-        return final_path
-    except Exception:
         try:
-            part_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+            with opener.open(req, timeout=timeout) as resp:
+                total = int(resp.headers.get("Content-Length") or info.size_bytes or 0)
+                if total > _MAX_INSTALLER_BYTES:
+                    raise UpdateError("Remote installer exceeds 1 GB safety limit.")
+
+                received = 0
+                with part_path.open("wb") as out_fh:
+                    while True:
+                        if cancel_check and cancel_check():
+                            raise UpdateError("Update download cancelled by user.")
+                        chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        received += len(chunk)
+                        if received > _MAX_INSTALLER_BYTES:
+                            raise UpdateError("Downloaded installer exceeded 1 GB safety limit.")
+                        out_fh.write(chunk)
+                        hasher.update(chunk)
+                        if progress_callback:
+                            elapsed = max(0.05, time.perf_counter() - start_ts)
+                            speed_mb = (received / (1024 * 1024)) / elapsed
+                            progress_callback(
+                                received,
+                                max(total, received, 1),
+                                f"Downloading v{info.latest_version}: "
+                                f"{format_bytes(received)} / {format_bytes(total or received)} "
+                                f"({speed_mb:.1f} MB/s)",
+                            )
+
+            actual_sha = hasher.hexdigest().lower()
+            if info.sha256 and actual_sha != info.sha256.lower():
+                raise UpdateError(
+                    f"SHA-256 verification failed for v{info.latest_version}.\n"
+                    f"Expected: {info.sha256}\nActual:   {actual_sha}"
+                )
+
+            part_path.replace(final_path)
+            return final_path
+        except (urllib.error.URLError, TimeoutError, ssl.SSLError, OSError) as exc:
+            last_network_exc = exc
+            try:
+                part_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if attempt < max_attempts:
+                if progress_callback:
+                    progress_callback(
+                        0,
+                        max(info.size_bytes, 1),
+                        f"Connection timed out, retrying ({attempt + 1}/{max_attempts})...",
+                    )
+                time.sleep(1.5 * attempt)
+                continue
+        except Exception:
+            try:
+                part_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    reason = getattr(last_network_exc, "reason", None) or str(last_network_exc or "network timeout")
+    raise UpdateError(
+        f"Download timed out or failed after {max_attempts} attempts ({reason}).\n"
+        f"Please check your internet/VPN/firewall connection or download manually from:\n"
+        f"{info.download_url}"
+    )
 
 
 def launch_installer(installer_path: Path) -> None:
