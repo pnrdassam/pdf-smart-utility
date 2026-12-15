@@ -11,6 +11,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap, QTransform
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -208,6 +209,13 @@ class OrganizePdfPage(QWidget):
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self._save_pdf)
         sec_lay.addWidget(self.save_btn)
+
+        self.download_btn = QPushButton("Download Organized PDF...")
+        self.download_btn.setProperty("success", True)
+        self.download_btn.setMinimumHeight(38)
+        self.download_btn.setEnabled(False)
+        self.download_btn.clicked.connect(self._download_pdf)
+        sec_lay.addWidget(self.download_btn)
         root.addWidget(sec_box)
 
     def _load_pdfs(self, paths: list[Path]) -> None:
@@ -257,6 +265,7 @@ class OrganizePdfPage(QWidget):
             self.move_r_btn,
             self.del_btn,
             self.save_btn,
+            self.download_btn,
         ):
             b.setEnabled(bool(self._plan))
         self._render_grid()
@@ -314,15 +323,26 @@ class OrganizePdfPage(QWidget):
             self.file_lbl.setText(f"{self.source_file.name if self.source_file else ''}  ({len(self._plan)} pages)")
             self._render_grid()
 
-    def _save_pdf(self) -> None:
+    def _default_download_dir(self) -> Path:
+        configured = self.settings.default_output_dir.strip() if self.settings.default_output_dir else ""
+        if configured and Path(configured).is_dir():
+            return Path(configured)
+        dl = Path.home() / "Downloads"
+        return dl if dl.is_dir() else Path.home()
+
+    def _prepare_organized_pdf(self):
         if not self.source_file or not self._plan:
-            return
+            return None
         new_pw = ""
         if self.protect_chk.isChecked():
             new_pw = self.new_pw_edit.text().strip()
             if len(new_pw) < 3:
-                QMessageBox.warning(self, "Password Required", "Enter a password (at least 3 characters) or uncheck encryption.")
-                return
+                QMessageBox.warning(
+                    self,
+                    "Password Required",
+                    "Enter a password (at least 3 characters) or uncheck encryption.",
+                )
+                return None
 
         self._cleanup_staging()
         self._staging_dir = Path(tempfile.mkdtemp(prefix="pdfsmart_org_"))
@@ -338,27 +358,33 @@ class OrganizePdfPage(QWidget):
             )
         except PasswordRequiredError:
             QMessageBox.warning(self, "Password Required", "Source PDF password is required.")
-            return
+            return None
 
         if not rep.success or not rep.output_file:
             QMessageBox.critical(self, "Save Error", rep.error_message or "Failed to save PDF.")
-            return
+            return None
+        return rep
 
-        def _record_saved(saved_paths: list[Path]) -> None:
-            if not saved_paths or not self.source_file:
-                return
-            dest = saved_paths[0]
-            orig_sz = self.source_file.stat().st_size if self.source_file.is_file() else 0
-            self.history.add_record(
-                file_name=self.source_file.name,
-                original_size_bytes=orig_sz,
-                output_size_bytes=dest.stat().st_size if dest.is_file() else 0,
-                processing_type="PDF Organize",
-                status="Success",
-                output_location=str(dest),
-                details=f"{rep.output_pages} pages" + (" (AES-256 Encrypted)" if rep.encrypted else ""),
-            )
-            self.history_changed.emit()
+    def _record_saved(self, saved_paths: list[Path], rep) -> None:
+        if not saved_paths or not self.source_file:
+            return
+        dest = saved_paths[0]
+        orig_sz = self.source_file.stat().st_size if self.source_file.is_file() else 0
+        self.history.add_record(
+            file_name=self.source_file.name,
+            original_size_bytes=orig_sz,
+            output_size_bytes=dest.stat().st_size if dest.is_file() else 0,
+            processing_type="PDF Organize",
+            status="Success",
+            output_location=str(dest),
+            details=f"{rep.output_pages} pages" + (" (AES-256 Encrypted)" if rep.encrypted else ""),
+        )
+        self.history_changed.emit()
+
+    def _save_pdf(self) -> None:
+        rep = self._prepare_organized_pdf()
+        if not rep or not rep.output_file:
+            return
 
         enc_note = " with AES-256 password protection" if rep.encrypted else ""
         TaskCompleteDialog(
@@ -366,9 +392,33 @@ class OrganizePdfPage(QWidget):
             summary=f"Prepared {rep.output_pages}-page PDF{enc_note} in {rep.processing_seconds:.2f}s.",
             files=[rep.output_file],
             already_saved=False,
-            on_saved=_record_saved,
+            on_saved=lambda saved: self._record_saved(saved, rep),
             parent=self,
         ).exec()
+
+    def _download_pdf(self) -> None:
+        rep = self._prepare_organized_pdf()
+        if not rep or not rep.output_file or not rep.output_file.is_file():
+            return
+
+        default_dir = self._default_download_dir()
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Download Organized PDF As",
+            str(default_dir / rep.output_file.name),
+            "PDF Files (*.pdf);;All Files (*.*)",
+        )
+        if not out_path:
+            return
+        dest = Path(out_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(rep.output_file, dest)
+        self._record_saved([dest], rep)
+        QMessageBox.information(
+            self,
+            "Download Complete",
+            f"Saved {rep.output_pages}-page organized PDF to:\n{dest}",
+        )
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

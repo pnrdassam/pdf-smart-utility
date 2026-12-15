@@ -37,7 +37,7 @@ from pdf_smart_utility.core.image_pdf import (
     images_to_pdf,
     pdf_to_images,
 )
-from pdf_smart_utility.core.security import PasswordRequiredError, format_bytes
+from pdf_smart_utility.core.security import PasswordRequiredError, format_bytes, resolve_safe_output_path
 from pdf_smart_utility.ui.widgets import (
     PasswordDialog,
     PdfDropZone,
@@ -153,6 +153,9 @@ class ImagesPdfPage(QWidget):
         self.pdf_password: str | None = None
         self._worker: _ImagePdfWorker | None = None
         self._staging_dir: Path | None = None
+        self._last_i2p_pdf: Path | None = None
+        self._last_i2p_pages: int = 0
+        self._last_p2i_files: list[Path] = []
         self._build_ui()
 
     def apply_settings(self, settings: AppSettings) -> None:
@@ -244,7 +247,15 @@ class ImagesPdfPage(QWidget):
         self.i2p_btn.setProperty("primary", True)
         self.i2p_btn.setMinimumHeight(38)
         self.i2p_btn.clicked.connect(self._start_images_to_pdf)
-        act_row.addWidget(self.i2p_btn)
+
+        self.i2p_download_btn = QPushButton("Download PDF...")
+        self.i2p_download_btn.setProperty("success", True)
+        self.i2p_download_btn.setMinimumHeight(38)
+        self.i2p_download_btn.setEnabled(False)
+        self.i2p_download_btn.clicked.connect(self._download_i2p_pdf)
+
+        act_row.addWidget(self.i2p_btn, 2)
+        act_row.addWidget(self.i2p_download_btn, 2)
         l_lay.addLayout(act_row)
 
         self.i2p_prog = QProgressBar()
@@ -321,11 +332,21 @@ class ImagesPdfPage(QWidget):
         o_lay.addLayout(row2)
         l_lay.addWidget(opts)
 
+        p2i_act_row = QHBoxLayout()
         self.p2i_btn = QPushButton("Export Pages as Images")
         self.p2i_btn.setProperty("primary", True)
         self.p2i_btn.setMinimumHeight(38)
         self.p2i_btn.clicked.connect(self._start_pdf_to_images)
-        l_lay.addWidget(self.p2i_btn)
+
+        self.p2i_download_btn = QPushButton("Download Images...")
+        self.p2i_download_btn.setProperty("success", True)
+        self.p2i_download_btn.setMinimumHeight(38)
+        self.p2i_download_btn.setEnabled(False)
+        self.p2i_download_btn.clicked.connect(self._download_p2i_images)
+
+        p2i_act_row.addWidget(self.p2i_btn, 2)
+        p2i_act_row.addWidget(self.p2i_download_btn, 2)
+        l_lay.addLayout(p2i_act_row)
 
         self.p2i_prog = QProgressBar()
         self.p2i_prog.setValue(0)
@@ -350,10 +371,23 @@ class ImagesPdfPage(QWidget):
 
     # ---------- Images -> PDF ----------
 
+    def _default_download_dir(self) -> Path:
+        configured = self.settings.default_output_dir.strip() if self.settings.default_output_dir else ""
+        if configured and Path(configured).is_dir():
+            return Path(configured)
+        dl = Path.home() / "Downloads"
+        return dl if dl.is_dir() else Path.home()
+
+    def _invalidate_i2p_output(self) -> None:
+        self._last_i2p_pdf = None
+        self._last_i2p_pages = 0
+        self.i2p_download_btn.setEnabled(False)
+
     def _add_images(self, paths: list[Path]) -> None:
         for p in paths:
             if p.is_file() and p.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES and p not in self.image_files:
                 self.image_files.append(p)
+        self._invalidate_i2p_output()
         self._refresh_img_list()
 
     def _refresh_img_list(self) -> None:
@@ -369,6 +403,7 @@ class ImagesPdfPage(QWidget):
         new_row = row + delta
         if 0 <= new_row < len(self.image_files):
             self.image_files[row], self.image_files[new_row] = self.image_files[new_row], self.image_files[row]
+            self._invalidate_i2p_output()
             self._refresh_img_list()
             self.img_list.setCurrentRow(new_row)
 
@@ -376,10 +411,12 @@ class ImagesPdfPage(QWidget):
         row = self.img_list.currentRow()
         if 0 <= row < len(self.image_files):
             self.image_files.pop(row)
+            self._invalidate_i2p_output()
             self._refresh_img_list()
 
     def _clear_images(self) -> None:
         self.image_files.clear()
+        self._invalidate_i2p_output()
         self._refresh_img_list()
 
     def _start_images_to_pdf(self) -> None:
@@ -387,6 +424,7 @@ class ImagesPdfPage(QWidget):
             QMessageBox.information(self, "No Images", "Please add at least one image first.")
             return
         self._cleanup_staging()
+        self._invalidate_i2p_output()
         self._staging_dir = Path(tempfile.mkdtemp(prefix="pdfsmart_img2pdf_"))
         out_pdf = self._staging_dir / "images_combined.pdf"
 
@@ -405,6 +443,22 @@ class ImagesPdfPage(QWidget):
         self._worker.error_occurred.connect(self._on_i2p_error)
         self._worker.start()
 
+    def _record_i2p_saved(self, saved_paths: list[Path], page_count: int) -> None:
+        if not saved_paths:
+            return
+        dest = saved_paths[0]
+        orig_sz = sum(p.stat().st_size for p in self.image_files if p.is_file())
+        self.history.add_record(
+            file_name=f"{len(self.image_files)} images → {dest.name}",
+            original_size_bytes=orig_sz,
+            output_size_bytes=dest.stat().st_size if dest.is_file() else 0,
+            processing_type="Images to PDF",
+            status="Success",
+            output_location=str(dest),
+            details=f"{page_count} page(s)",
+        )
+        self.history_changed.emit()
+
     def _on_i2p_finished(self, rep: ImagePdfReport) -> None:
         self.i2p_btn.setEnabled(True)
         self.i2p_prog.setValue(100)
@@ -413,33 +467,43 @@ class ImagesPdfPage(QWidget):
             return
 
         out_pdf = rep.output_files[0]
+        self._last_i2p_pdf = out_pdf
+        self._last_i2p_pages = rep.page_count
+        self.i2p_download_btn.setEnabled(out_pdf.is_file())
         self.i2p_preview.load_pdf(out_pdf)
-        self.i2p_status.setText(f"Created {rep.page_count}-page PDF in {rep.processing_seconds:.2f}s.")
-
-        def _record_saved(saved_paths: list[Path]) -> None:
-            if not saved_paths:
-                return
-            dest = saved_paths[0]
-            orig_sz = sum(p.stat().st_size for p in self.image_files if p.is_file())
-            self.history.add_record(
-                file_name=f"{len(self.image_files)} images → {dest.name}",
-                original_size_bytes=orig_sz,
-                output_size_bytes=dest.stat().st_size if dest.is_file() else 0,
-                processing_type="Images to PDF",
-                status="Success",
-                output_location=str(dest),
-                details=f"{rep.page_count} page(s)",
-            )
-            self.history_changed.emit()
+        self.i2p_status.setText(f"Created {rep.page_count}-page PDF in {rep.processing_seconds:.2f}s. Ready to download.")
 
         TaskCompleteDialog(
             title="Images to PDF Completed",
             summary=f"Combined {len(self.image_files)} image(s) into a {rep.page_count}-page PDF.",
             files=[out_pdf],
             already_saved=False,
-            on_saved=_record_saved,
+            on_saved=lambda saved: self._record_i2p_saved(saved, rep.page_count),
             parent=self,
         ).exec()
+
+    def _download_i2p_pdf(self) -> None:
+        if not self._last_i2p_pdf or not self._last_i2p_pdf.is_file():
+            return
+        default_dir = self._default_download_dir()
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save PDF As",
+            str(default_dir / self._last_i2p_pdf.name),
+            "PDF Files (*.pdf);;All Files (*.*)",
+        )
+        if not out_path:
+            return
+        dest = Path(out_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self._last_i2p_pdf, dest)
+        self._record_i2p_saved([dest], self._last_i2p_pages)
+        self.i2p_status.setText(f"Downloaded PDF to: {dest}")
+        QMessageBox.information(
+            self,
+            "Download Complete",
+            f"Saved {self._last_i2p_pages}-page PDF to:\n{dest}",
+        )
 
     def _on_i2p_error(self, msg: str) -> None:
         self.i2p_btn.setEnabled(True)
@@ -452,6 +516,8 @@ class ImagesPdfPage(QWidget):
             return
         self.pdf_file = paths[0]
         self.pdf_password = None
+        self._last_p2i_files = []
+        self.p2i_download_btn.setEnabled(False)
         self.p2i_file_lbl.setText(f"Selected PDF: {self.pdf_file.name}")
         self.p2i_preview.load_pdf(self.pdf_file)
 
@@ -460,6 +526,8 @@ class ImagesPdfPage(QWidget):
             QMessageBox.information(self, "No PDF", "Please drop or browse a PDF file first.")
             return
         self._cleanup_staging()
+        self._last_p2i_files = []
+        self.p2i_download_btn.setEnabled(False)
         self._staging_dir = Path(tempfile.mkdtemp(prefix="pdfsmart_pdf2img_"))
         fmt = "jpg" if "JPG" in self.fmt_combo.currentText() else "png"
 
@@ -490,6 +558,22 @@ class ImagesPdfPage(QWidget):
             self.p2i_preview.load_pdf(Path(file_path), password=self.pdf_password)
             self._start_pdf_to_images()
 
+    def _record_p2i_saved(self, saved_paths: list[Path]) -> None:
+        if not saved_paths or not self.pdf_file:
+            return
+        orig_sz = self.pdf_file.stat().st_size if self.pdf_file.is_file() else 0
+        out_sz = sum(p.stat().st_size for p in saved_paths if p.is_file())
+        self.history.add_record(
+            file_name=self.pdf_file.name,
+            original_size_bytes=orig_sz,
+            output_size_bytes=out_sz,
+            processing_type="PDF to Images",
+            status="Success",
+            output_location=str(saved_paths[0].parent),
+            details=f"{len(saved_paths)} image(s) exported",
+        )
+        self.history_changed.emit()
+
     def _on_p2i_finished(self, rep: ImagePdfReport) -> None:
         self.p2i_btn.setEnabled(True)
         self.p2i_prog.setValue(100)
@@ -497,32 +581,47 @@ class ImagesPdfPage(QWidget):
             QMessageBox.critical(self, "Export Error", rep.error_message or "Failed to export images.")
             return
 
-        self.p2i_status.setText(f"Exported {len(rep.output_files)} image(s) in {rep.processing_seconds:.2f}s.")
-
-        def _record_saved(saved_paths: list[Path]) -> None:
-            if not saved_paths or not self.pdf_file:
-                return
-            orig_sz = self.pdf_file.stat().st_size if self.pdf_file.is_file() else 0
-            out_sz = sum(p.stat().st_size for p in saved_paths if p.is_file())
-            self.history.add_record(
-                file_name=self.pdf_file.name,
-                original_size_bytes=orig_sz,
-                output_size_bytes=out_sz,
-                processing_type="PDF to Images",
-                status="Success",
-                output_location=str(saved_paths[0].parent),
-                details=f"{len(saved_paths)} image(s) exported",
-            )
-            self.history_changed.emit()
+        self._last_p2i_files = list(rep.output_files)
+        self.p2i_download_btn.setEnabled(any(p.is_file() for p in self._last_p2i_files))
+        self.p2i_status.setText(
+            f"Exported {len(rep.output_files)} image(s) in {rep.processing_seconds:.2f}s. Ready to download."
+        )
 
         TaskCompleteDialog(
             title="PDF to Images Completed",
             summary=f"Rendered {len(rep.output_files)} page(s) in {rep.processing_seconds:.2f}s.",
             files=rep.output_files,
             already_saved=False,
-            on_saved=_record_saved,
+            on_saved=self._record_p2i_saved,
             parent=self,
         ).exec()
+
+    def _download_p2i_images(self) -> None:
+        valid_files = [p for p in self._last_p2i_files if p.is_file()]
+        if not valid_files:
+            return
+        default_dir = self._default_download_dir()
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Select Folder to Download Exported Images",
+            str(default_dir),
+        )
+        if not folder:
+            return
+        target_dir = Path(folder)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        saved: list[Path] = []
+        for src in valid_files:
+            dest = resolve_safe_output_path(target_dir, src.stem, src.suffix)
+            shutil.copy2(src, dest)
+            saved.append(dest)
+        self._record_p2i_saved(saved)
+        self.p2i_status.setText(f"Downloaded {len(saved)} image(s) to: {target_dir}")
+        QMessageBox.information(
+            self,
+            "Download Complete",
+            f"Saved {len(saved)} image(s) to:\n{target_dir}",
+        )
 
     def _on_p2i_error(self, msg: str) -> None:
         self.p2i_btn.setEnabled(True)

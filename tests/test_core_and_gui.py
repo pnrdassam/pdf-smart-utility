@@ -933,6 +933,80 @@ def test_pdf_to_word_digital_letter_alignment_and_transparent_image(tmp_path: Pa
     assert out_pil.getpixel((0, 0)) == (255, 255, 255)
 
 
+def test_gui_download_buttons_images_and_organize(
+    sample_pdfs: dict[str, Path], tmp_path: Path, monkeypatch
+) -> None:
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PIL import Image
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+    from pdf_smart_utility.core.image_pdf import ImagePdfReport
+    from pdf_smart_utility.ui.main_window import MainWindow
+    from pdf_smart_utility.ui.widgets import TaskCompleteDialog
+
+    app = QApplication.instance() or QApplication([])
+    hist = HistoryStore(db_path=tmp_path / "dl_hist.db")
+    win = MainWindow(history=hist)
+
+    # Suppress modal popups during test
+    monkeypatch.setattr(TaskCompleteDialog, "exec", lambda self: 1)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: QMessageBox.StandardButton.Ok)
+
+    # 1. Images -> PDF page has Download PDF... button, enabled after conversion
+    img_page = win.images_page
+    assert not img_page.i2p_download_btn.isEnabled()
+    assert not img_page.p2i_download_btn.isEnabled()
+
+    img_path = tmp_path / "sample.png"
+    Image.new("RGB", (100, 80), color=(255, 255, 255)).save(img_path)
+    img_page._add_images([img_path])
+
+    staged_pdf = tmp_path / "staged.pdf"
+    doc = fitz.open()
+    doc.new_page(width=200, height=200)
+    doc.save(str(staged_pdf))
+    doc.close()
+
+    img_page._on_i2p_finished(
+        ImagePdfReport(success=True, mode="images_to_pdf", output_files=[staged_pdf], page_count=1)
+    )
+    assert img_page.i2p_download_btn.isEnabled()
+
+    dl_pdf = tmp_path / "downloaded_images.pdf"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(dl_pdf), "PDF Files (*.pdf)"))
+    img_page._download_i2p_pdf()
+    assert dl_pdf.is_file() and dl_pdf.stat().st_size > 0
+
+    # 2. PDF -> Images tab has Download Images... button, enabled after export
+    exp_img = tmp_path / "page_1.png"
+    Image.new("RGB", (50, 50), color=(200, 200, 200)).save(exp_img)
+    img_page._set_pdf_source([sample_pdfs["normal"]])
+    img_page._on_p2i_finished(
+        ImagePdfReport(success=True, mode="pdf_to_images", output_files=[exp_img], page_count=1)
+    )
+    assert img_page.p2i_download_btn.isEnabled()
+
+    out_img_dir = tmp_path / "exported_imgs"
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(out_img_dir))
+    img_page._download_p2i_images()
+    assert (out_img_dir / "page_1.png").is_file()
+
+    # 3. Organize PDF page has Download Organized PDF... button, enabled on load and saves file
+    org_page = win.organize_page
+    assert not org_page.download_btn.isEnabled()
+    org_page._load_pdfs([sample_pdfs["normal"]])
+    assert org_page.download_btn.isEnabled()
+
+    dl_org = tmp_path / "organized_dl.pdf"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(dl_org), "PDF Files (*.pdf)"))
+    org_page._download_pdf()
+    assert dl_org.is_file() and dl_org.stat().st_size > 0
+
+    win.close()
+    app.processEvents()
+
+
+
 
 
 
